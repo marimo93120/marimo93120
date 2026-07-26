@@ -1,0 +1,135 @@
+<!DOCTYPE html>
+<html lang="fr">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <title>Traducteur vidéo</title>
+  <meta name="description" content="Colle un lien YouTube, Facebook ou Instagram et reçois la traduction écrite en français.">
+  <meta name="theme-color" content="#0b1020">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+  <meta name="apple-mobile-web-app-title" content="Traducteur">
+  <link rel="manifest" href="/manifest.webmanifest">
+  <link rel="apple-touch-icon" href="/icons/icon-180.png">
+  <link rel="icon" href="/icons/icon-192.png">
+  <link rel="stylesheet" href="/styles.css">
+</head>
+<body>
+  <div class="app">
+    <header class="header">
+      <div class="brand">
+        <img src="/icons/icon-192.png" alt="" class="brand-icon">
+        <div>
+          <h1>Traducteur vidéo</h1>
+          <p class="tagline">YouTube · Facebook · Instagram → français écrit</p>
+        </div>
+      </div>
+      <button id="settingsBtn" class="icon-btn" aria-label="Réglages">⚙︎</button>
+    </header>
+
+    <main>
+      <!-- Formulaire ------------------------------------------------- -->
+      <section class="card" id="formCard">
+        <form id="linkForm" autocomplete="off">
+          <label class="label" for="urlInput">Lien de la vidéo</label>
+          <div class="input-row">
+            <input
+              id="urlInput"
+              name="url"
+              type="url"
+              inputmode="url"
+              enterkeyhint="go"
+              placeholder="https://…"
+              spellcheck="false"
+              autocapitalize="off"
+              required>
+            <button type="button" id="pasteBtn" class="ghost-btn" title="Coller">Coller</button>
+          </div>
+          <button type="submit" class="primary-btn" id="submitBtn">Traduire en français</button>
+          <p class="hint" id="formHint">La première traduction d'une vidéo prend de 30 s à quelques minutes.</p>
+        </form>
+      </section>
+
+      <!-- Progression ------------------------------------------------ -->
+      <section class="card hidden" id="progressCard" aria-live="polite">
+        <div class="progress-head">
+          <span class="spinner" aria-hidden="true"></span>
+          <div>
+            <p class="progress-step" id="progressStep">Démarrage…</p>
+            <p class="progress-sub" id="progressUrl"></p>
+          </div>
+        </div>
+        <div class="bar"><div class="bar-fill" id="barFill"></div></div>
+        <button type="button" class="ghost-btn danger" id="cancelBtn">Annuler</button>
+      </section>
+
+      <!-- Erreur ----------------------------------------------------- -->
+      <section class="card error hidden" id="errorCard">
+        <p class="error-title">Ça n'a pas marché</p>
+        <p id="errorText"></p>
+        <button type="button" class="ghost-btn" id="retryBtn">Réessayer</button>
+      </section>
+
+      <!-- Résultat --------------------------------------------------- -->
+      <section class="hidden" id="resultCard">
+        <div class="card result-head">
+          <div class="result-title-row">
+            <img id="thumb" class="thumb hidden" alt="">
+            <div class="result-meta">
+              <h2 id="resultTitle"></h2>
+              <p class="muted" id="resultSub"></p>
+            </div>
+          </div>
+          <div class="chips" id="resultChips"></div>
+          <div class="actions">
+            <button type="button" class="ghost-btn" id="copyBtn">Copier</button>
+            <button type="button" class="ghost-btn" id="shareBtn">Partager</button>
+            <a class="ghost-btn" id="downloadBtn" href="#" download>Télécharger</a>
+            <a class="ghost-btn" id="openVideoBtn" href="#" target="_blank" rel="noopener">Voir la vidéo</a>
+          </div>
+        </div>
+
+        <div class="tabs" role="tablist">
+          <button class="tab active" data-view="fr" role="tab">Français</button>
+          <button class="tab" data-view="timecoded" role="tab">Horodaté</button>
+          <button class="tab" data-view="original" role="tab">Original</button>
+        </div>
+
+        <div class="card">
+          <div id="summaryBox" class="summary hidden"></div>
+          <div id="textBox" class="text"></div>
+        </div>
+      </section>
+
+      <!-- Historique ------------------------------------------------- -->
+      <section id="historySection" class="history hidden">
+        <h3>Historique</h3>
+        <ul id="historyList"></ul>
+      </section>
+    </main>
+
+    <footer class="footer">
+      <p id="healthLine" class="muted"></p>
+      <p class="muted small">Ajoute cette page à ton écran d'accueil (Partager → « Sur l'écran d'accueil ») pour l'utiliser comme une app.</p>
+    </footer>
+  </div>
+
+  <!-- Réglages ----------------------------------------------------- -->
+  <dialog id="settingsDialog">
+    <form method="dialog" class="settings">
+      <h3>Réglages</h3>
+      <label class="label" for="apiBase">Adresse du serveur</label>
+      <input id="apiBase" type="url" placeholder="https://mon-serveur.exemple" spellcheck="false" autocapitalize="off">
+      <label class="label" for="apiKey">Clé d'accès (si configurée)</label>
+      <input id="apiKey" type="password" placeholder="••••••••" autocomplete="off">
+      <div class="settings-actions">
+        <button value="cancel" class="ghost-btn">Fermer</button>
+        <button value="save" class="primary-btn" id="saveSettings">Enregistrer</button>
+      </div>
+    </form>
+  </dialog>
+
+  <div id="toast" class="toast hidden"></div>
+  <script src="/app.js"></script>
+</body>
+</html>
