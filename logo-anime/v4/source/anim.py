@@ -22,6 +22,30 @@ bins=np.linspace(-np.pi,np.pi,721); idx=np.digitize(ta,bins)-1
 TH=(bins[:-1]+bins[1:])/2; RHO=np.array([np.median(ra[idx==i]) if (idx==i).any() else np.nan for i in range(720)])
 ok=~np.isnan(RHO); RHO=np.interp(TH,TH[ok],RHO[ok],period=2*np.pi)
 RHO=np.convolve(np.r_[RHO[-4:],RHO,RHO[:4]],np.ones(9)/9,'valid')
+
+from scipy.ndimage import map_coordinates
+CORE={k:np.array([xs.mean(),ys.mean()]) for k in ['ring','turban','beard'] for ys,xs in [np.nonzero(sd[k]>(sd[k].max()-2 if k!='ring' else -1))]}
+def scaled(k,sc):
+    c=CORE[k] if k!='ring' else np.array(G['EC'])
+    X=c[0]+(xx-c[0])/sc; Y=c[1]+(yy-c[1])/sc
+    return map_coordinates(sd[k],[Y,X],order=1,mode='nearest')*sc
+def grow_s(k,p,sc):
+    return cl(scaled(k,sc)-(DM[k]*sc+1)*(1-p)+0.5)
+def annulus(c,r,h): return h-np.abs(np.hypot(xx-c[0],yy-c[1])-r)
+# hex lattice (zellige)
+A=24.0
+q=(np.sqrt(3)/3*xx-yy/3)/A; r_=(2/3*yy)/A
+def hround(q,r):
+    x,z=q,r; y=-x-z; rx,ry,rz=np.round(x),np.round(y),np.round(z)
+    dx,dy,dz=np.abs(rx-x),np.abs(ry-y),np.abs(rz-z)
+    m1=(dx>dy)&(dx>dz); m2=(~m1)&(dy>dz)
+    rx=np.where(m1,-ry-rz,rx); ry=np.where(m2,-rx-rz,ry); rz=-rx-ry
+    return rx,rz
+hq,hr=hround(q,r_); cx_=A*np.sqrt(3)*(hq+hr/2); cy_=A*1.5*hr
+dxh,dyh=xx-cx_,yy-cy_
+hexd=np.maximum.reduce([np.abs(dyh), np.abs(dyh*0.5+dxh*np.sqrt(3)/2), np.abs(dyh*0.5-dxh*np.sqrt(3)/2)])
+rnc=np.hypot(cx_-G['EC'][0],cy_-G['EC'][1])/rmax
+jit=(np.sin(hq*12.9898+hr*78.233)*43758.5453)%1
 def frame(t):
     white=np.zeros((800,800),np.float32); col=None; acol=None
     if C=='E':   # Éclosion : tout pousse depuis son propre cœur, du visage vers l'extérieur
@@ -49,6 +73,44 @@ def frame(t):
         inner=np.maximum(grow('beard',GROW((t-1.45)/0.75)),grow('turban',GROW((t-1.55)/0.75)))
         white=np.maximum(inner,glyphs(t,0.62,1.00,0.40))
         col=acc*(1-m**1.5)+np.ones(3)*m**1.5; acol=ringA
+
+    if C=='E2':  # Éclosion, contour d'abord
+        white=np.maximum.reduce([grow('ring',GROW((t-0.10)/0.75)),grow('turban',GROW((t-0.42)/0.80)),
+            grow('beard',GROW((t-0.62)/0.85)),glyphs(t,0.90,1.10,0.45)])
+    if C=='E3':  # Éclosion respirée : chaque forme pousse en se posant (0,92 -> 1)
+        pb,pt,pr=GROW((t-0.12)/0.95),GROW((t-0.38)/0.90),GROW((t-0.62)/0.80)
+        white=np.maximum.reduce([grow_s('beard',pb,0.92+0.08*pb),grow_s('turban',pt,0.92+0.08*pt),
+            grow_s('ring',pr,0.96+0.04*pr),glyphs(t,0.85,1.10,0.45)])
+    if C=='H2':  # le cercle devient la silsila ; le visage éclot au centre
+        r1=OUTQ((t-0.10)/0.75)*G['Rpx']; m=INOUT((t-0.70)/0.95)
+        dc=annulus(G['CA'],r1,G['h']*0.8) if t>=0.10 else np.full((800,800),-9.0)
+        d=dc*(1-m)+sd['arc']*m; lineA=cl(d+0.5)
+        inner=np.maximum.reduce([grow('beard',GROW((t-0.80)/0.85)),grow('turban',GROW((t-1.00)/0.80)),grow('ring',GROW((t-1.20)/0.75))])
+        white=inner; col=acc*(1-m**1.2)+np.ones(3)*m**1.2; acol=lineA
+    if C=='H3':  # à rebours : l'arc s'écrit, son cercle se détache et se referme en écusson
+        txt=glyphs(t,0.10,1.00,0.40)
+        hgrow=OUTQ((t-0.85)/0.30); m=INOUT((t-0.95)/1.10)
+        c=np.array(G['CA'])*(1-m)+np.array(G['EC'])*m
+        rho=np.hypot(xx-c[0],yy-c[1]); th=np.arctan2(yy-c[1],xx-c[0])
+        target=np.interp(th,TH,RHO,period=2*np.pi)
+        dpol=G['h']*hgrow-np.abs(rho-(G['Rpx']*(1-m)+target*m))
+        k=np.clip((m-0.82)/0.18,0,1); k=k*k*(3-2*k)
+        d=dpol*(1-k)+sd['ring']*k if t>=0.85 else np.full((800,800),-9.0)
+        inner=np.maximum(grow('beard',GROW((t-1.60)/0.75)),grow('turban',GROW((t-1.70)/0.75)))
+        white=np.maximum(txt,inner); col=acc*(1-m**1.5)+np.ones(3)*m**1.5; acol=cl(d+0.5)
+    if C=='N1':  # Guilloché : lignes concentriques du contour vers le cœur, qui fusionnent
+        sp=9.0; out=[]
+        for k,t0,du in [('ring',0.10,0.85),('turban',0.35,1.00),('beard',0.55,1.05)]:
+            qq=SOFT((t-t0)/du); duty=cl(qq*1.7-0.7*np.clip(sd[k],0,None)/DM[k])
+            ph=(np.clip(sd[k],0,None)/sp)%1
+            st=cl(np.minimum(ph*sp,(duty-ph)*sp)+0.5)*(duty>0)
+            out.append(cl(sd[k]+0.5)*np.maximum(st,cl((duty-0.8)/0.2)))
+        white=np.maximum.reduce(out+[glyphs(t,0.95,1.10,0.45)])
+    if C=='N2':  # Zellige : tesselles hexagonales qui grandissent depuis leur centre
+        dl=0.10+1.05*rnc+0.18*jit; pz=OUTQ((t-dl)/0.38)
+        tile=cl(pz*(A*0.95+1.5)-hexd+0.5)
+        shape=np.maximum.reduce([cl(sd[k]+0.5) for k in ['ring','turban','beard']])
+        white=np.maximum(shape*tile,glyphs(t,1.00,1.05,0.45))
     rgb=np.repeat(white[...,None],3,2); a=white.copy()
     if acol is not None: rgb=col*acol[...,None]+rgb*(1-acol[...,None]); a=acol+a*(1-acol)
     return np.dstack([rgb,a])  # premultiplied
