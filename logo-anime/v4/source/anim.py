@@ -111,6 +111,27 @@ def frame(t):
         tile=cl(pz*(A*0.95+1.5)-hexd+0.5)
         shape=np.maximum.reduce([cl(sd[k]+0.5) for k in ['ring','turban','beard']])
         white=np.maximum(shape*tile,glyphs(t,1.00,1.05,0.45))
+
+    if C=='IE':   # 1 inversé : silsila, puis visage, toque, contour
+        white=np.maximum.reduce([glyphs(t,0.10,0.85,0.40),grow('beard',GROW((t-0.95)/0.85)),
+            grow('turban',GROW((t-1.15)/0.80)),grow('ring',GROW((t-1.35)/0.70))])
+    if C=='IE2':  # 1A inversé : silsila, puis contour, toque, visage
+        white=np.maximum.reduce([glyphs(t,0.10,0.85,0.40),grow('ring',GROW((t-0.95)/0.75)),
+            grow('turban',GROW((t-1.20)/0.80)),grow('beard',GROW((t-1.40)/0.85))])
+    if C=='IE3':  # 1B inversé : silsila, puis éclosion respirée
+        pb,pt,pr=GROW((t-0.95)/0.95),GROW((t-1.15)/0.90),GROW((t-1.35)/0.80)
+        white=np.maximum.reduce([glyphs(t,0.10,0.85,0.40),grow_s('beard',pb,0.92+0.08*pb),
+            grow_s('turban',pt,0.92+0.08*pt),grow_s('ring',pr,0.96+0.04*pr)])
+    if C=='IH':   # 3 inversé : silsila, puis un point devient cercle puis écusson, puis le visage
+        sx=OUTQ((t-0.95)/0.75); m=INOUT((t-1.15)/0.85); c=np.array(G['EC'])
+        rt=np.median(rE[(sd['ring']>0)&(sd['ring']<1.5)])
+        rho=np.hypot(xx-c[0],yy-c[1]); th=np.arctan2(yy-c[1],xx-c[0])
+        target=np.interp(th,TH,RHO,period=2*np.pi)
+        dpol=G['h']-np.abs(rho-sx*((1-m)*rt+m*target))
+        k=np.clip((m-0.82)/0.18,0,1); k=k*k*(3-2*k)
+        d=dpol*(1-k)+sd['ring']*k if t>=0.95 else np.full((800,800),-9.0)
+        inner=np.maximum(grow('beard',GROW((t-1.55)/0.75)),grow('turban',GROW((t-1.65)/0.75)))
+        white=np.maximum(glyphs(t,0.10,0.85,0.40),inner); col=acc*(1-m**1.5)+np.ones(3)*m**1.5; acol=cl(d+0.5)
     rgb=np.repeat(white[...,None],3,2); a=white.copy()
     if acol is not None: rgb=col*acol[...,None]+rgb*(1-acol[...,None]); a=acol+a*(1-acol)
     return np.dstack([rgb,a])  # premultiplied
