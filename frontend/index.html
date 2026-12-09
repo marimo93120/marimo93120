@@ -19,6 +19,19 @@
   <main class="page">
     <h1>Traducteur</h1>
 
+    <section id="setup" class="setup" hidden>
+      <p><strong>Première fois</strong> : il faut une clé gratuite Groq, sans carte bancaire.</p>
+      <ol>
+        <li><a href="https://console.groq.com/keys" target="_blank" rel="noopener">Crée ta clé ici</a> (connexion avec Google), touche « Create API Key », puis copie la clé.</li>
+        <li>Reviens ici et colle-la :</li>
+      </ol>
+      <div class="field">
+        <input id="groqKey" type="text" placeholder="gsk_…" aria-label="Clé Groq"
+               autocapitalize="off" autocorrect="off" autocomplete="off" spellcheck="false">
+        <button id="groqBtn" type="button">OK</button>
+      </div>
+    </section>
+
     <form id="form" class="field" autocomplete="off">
       <input id="url" type="url" inputmode="url" placeholder="Colle le lien de la vidéo"
              aria-label="Lien de la vidéo" enterkeyhint="go" required>

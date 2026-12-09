@@ -4,7 +4,6 @@
   "description": "Colle le lien d'une vidéo : elle s'affiche sous-titrée en français.",
   "lang": "fr",
   "dir": "ltr",
-  "start_url": "/",
   "scope": "/",
   "display": "standalone",
   "orientation": "portrait",
@@ -29,14 +28,5 @@
       "type": "image/png",
       "purpose": "maskable"
     }
-  ],
-  "share_target": {
-    "action": "/",
-    "method": "GET",
-    "params": {
-      "title": "title",
-      "text": "text",
-      "url": "url"
-    }
-  }
+  ]
 }

@@ -57,11 +57,19 @@ async def transcribe(
 
     try:
         async with httpx.AsyncClient(timeout=httpx.Timeout(settings.http_timeout, read=600.0)) as client:
-            model = await groq.stt_model(client, settings)
+            models = await groq.stt_models(client, settings)
             for index, (path, offset) in enumerate(chunks):
                 if progress:
                     await progress(low + (high - low) * index / max(1, len(chunks)), "Écoute de la vidéo…")
-                segments, detected = await _transcribe_chunk(client, path, settings, model)
+                while True:
+                    try:
+                        segments, detected = await _transcribe_chunk(client, path, settings, models[0])
+                        break
+                    except groq.GroqQuotaExceeded:
+                        # Chaque modèle a son propre quota gratuit : on passe au suivant.
+                        if len(models) == 1:
+                            raise
+                        models = models[1:]
                 language = language or detected
                 collected.append((segments, offset))
     except groq.GroqError as exc:

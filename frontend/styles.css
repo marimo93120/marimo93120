@@ -75,6 +75,20 @@ h1 {
 }
 .field button:disabled { opacity: 0.35; cursor: default; }
 
+.setup {
+  margin-bottom: 22px;
+  padding: 16px 18px;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  background: var(--field);
+  font-size: 0.95rem;
+}
+.setup p { margin: 0 0 8px; }
+.setup ol { margin: 0 0 14px; padding-left: 1.2em; }
+.setup li { margin: 4px 0; }
+.setup a { color: inherit; font-weight: 600; }
+.setup .field { background: var(--bg); }
+
 .status {
   min-height: 1.6em;
   margin: 14px 2px 0;

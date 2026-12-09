@@ -8,3 +8,4 @@ venv/
 cookies.txt
 .DS_Store
 .pytest_cache/
+.tools/

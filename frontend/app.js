@@ -11,9 +11,17 @@
   const video = $("video");
   const text = $("text");
   const passwordBox = $("password");
+  const setupBox = $("setup");
 
-  let key = "";
-  try { key = localStorage.getItem("key") || ""; } catch (_) {}
+  // Le mot de passe arrive dans l'adresse (?key=…) via le QR code. On le laisse
+  // dans l'adresse : « Sur l'écran d'accueil » le gardera ainsi.
+  const params = new URLSearchParams(location.search);
+  let key = params.get("key") || "";
+  try {
+    if (key) localStorage.setItem("key", key);
+    else key = localStorage.getItem("key") || "";
+  } catch (_) {}
+
   let pendingUrl = "";
   let timer = null;
 
@@ -29,7 +37,7 @@
     if (response.status === 401) {
       passwordBox.hidden = false;
       $("key").focus();
-      throw new Error("Mot de passe requis.");
+      throw new Error("Mot de passe requis : rescanne le QR code affiché sur l'ordinateur.");
     }
     const data = await response.json().catch(() => ({}));
     if (!response.ok) throw new Error(data.detail || `Erreur ${response.status}`);
@@ -47,6 +55,45 @@
     go.disabled = on;
     input.disabled = on;
   }
+
+  /* -------------------------------------------------------------- */
+  /* Première utilisation : clé Groq                                 */
+  /* -------------------------------------------------------------- */
+
+  async function checkSetup() {
+    try {
+      const health = await (await fetch("/api/health")).json();
+      const needsKey = !health.groq_key;
+      setupBox.hidden = !needsKey;
+      busy(needsKey);
+      return !needsKey;
+    } catch (_) {
+      setStatus("Le serveur ne répond pas. L'ordinateur est-il allumé, fenêtre ouverte ?", { error: true });
+      return false;
+    }
+  }
+
+  async function saveGroqKey() {
+    const value = $("groqKey").value.trim();
+    if (!value) return;
+    $("groqBtn").disabled = true;
+    setStatus("Vérification de la clé…");
+    try {
+      await api("/api/setup", { method: "POST", body: JSON.stringify({ groq_api_key: value }) });
+      setupBox.hidden = true;
+      busy(false);
+      setStatus("C'est prêt. Colle le lien d'une vidéo.");
+      input.focus();
+    } catch (error) {
+      setStatus(error.message, { error: true });
+    } finally {
+      $("groqBtn").disabled = false;
+    }
+  }
+
+  /* -------------------------------------------------------------- */
+  /* Traduction d'un lien                                            */
+  /* -------------------------------------------------------------- */
 
   async function start(url) {
     url = (url || "").trim();
@@ -116,6 +163,10 @@
     result.scrollIntoView({ behavior: "smooth", block: "start" });
   }
 
+  /* -------------------------------------------------------------- */
+  /* Événements                                                      */
+  /* -------------------------------------------------------------- */
+
   form.addEventListener("submit", (event) => {
     event.preventDefault();
     start(input.value);
@@ -124,8 +175,13 @@
   // Coller un lien lance directement la traduction.
   input.addEventListener("paste", () => {
     setTimeout(() => {
-      if (/^\s*\S*https?:\/\/\S+/.test(input.value)) start(input.value);
+      if (!input.disabled && /https?:\/\/\S+/.test(input.value)) start(input.value);
     }, 0);
+  });
+
+  $("groqBtn").addEventListener("click", saveGroqKey);
+  $("groqKey").addEventListener("keydown", (event) => {
+    if (event.key === "Enter") saveGroqKey();
   });
 
   $("keyBtn").addEventListener("click", () => {
@@ -136,12 +192,16 @@
   });
 
   // Lien reçu via le menu Partager (Android) ou ?url=…
-  const params = new URLSearchParams(location.search);
   const shared = params.get("url") || params.get("text");
-  if (shared) {
+
+  checkSetup().then((ready) => {
+    if (!ready || !shared) return;
     const match = shared.match(/https?:\/\/\S+/);
     input.value = match ? match[0] : shared;
-    history.replaceState(null, "", location.pathname);
+    params.delete("url");
+    params.delete("text");
+    const rest = params.toString();
+    history.replaceState(null, "", location.pathname + (rest ? `?${rest}` : ""));
     start(input.value);
-  }
+  });
 })();

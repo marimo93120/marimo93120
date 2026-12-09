@@ -9,6 +9,7 @@ from typing import Literal
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
+ENV_FILE = REPO_ROOT / ".env"
 
 GROQ_BASE_URL = "https://api.groq.com/openai/v1"
 
@@ -79,6 +80,26 @@ class Settings(BaseSettings):
 
     def job_dir(self, job_id: str) -> Path:
         return self.jobs_dir / job_id
+
+
+def read_env_value(name: str, env_file: Path = ENV_FILE) -> str:
+    """Valeur de NAME dans le fichier .env ("" si absente)."""
+    if not env_file.exists():
+        return ""
+    value = ""
+    for line in env_file.read_text("utf-8").splitlines():
+        key, sep, rest = line.partition("=")
+        if sep and key.strip() == name:
+            value = rest.strip().strip('"').strip("'")
+    return value
+
+
+def save_env_value(name: str, value: str, env_file: Path = ENV_FILE) -> None:
+    """Écrit (ou remplace) NAME=valeur dans le fichier .env, sans toucher au reste."""
+    lines = env_file.read_text("utf-8").splitlines() if env_file.exists() else []
+    kept = [line for line in lines if line.partition("=")[0].strip() != name]
+    kept.append(f"{name}={value}")
+    env_file.write_text("\n".join(kept) + "\n", encoding="utf-8")
 
 
 @lru_cache

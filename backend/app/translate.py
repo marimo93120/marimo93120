@@ -17,10 +17,12 @@ ProgressCb = Callable[[float, str], Awaitable[None]] | None
 MIN_CUE_SECONDS = 1.2
 MAX_CUE_SECONDS = 7.0
 MAX_CUE_CHARS = 84  # deux lignes de ~42 caractères
-# Taille des lots envoyés au modèle.
-BATCH_LINES = 25
-BATCH_CHARS = 2500
+# Taille des lots envoyés au modèle. L'offre gratuite de Groq limite les
+# jetons par minute, réponse maximale comprise : on reste petit.
+BATCH_LINES = 20
+BATCH_CHARS = 1500
 CONTEXT_LINES = 3
+MAX_OUTPUT_TOKENS = 3000
 
 SYSTEM = """Tu traduis des sous-titres de vidéo vers le français.
 La langue source est le plus souvent l'arabe : littéraire (fusha) ou dialectal
@@ -121,22 +123,33 @@ def parse_numbered(text: str, expected: int) -> dict[int, str]:
     return found
 
 
+def _reasoning_options(model: str) -> dict:
+    """Réflexion minimale pour les modèles qui « pensent » : plus rapide, moins de quota."""
+    if model.startswith("openai/gpt-oss"):
+        return {"reasoning_effort": "low"}
+    if model.startswith("qwen/qwen3"):
+        return {"reasoning_effort": "none"}
+    return {}
+
+
 async def _chat(client: httpx.AsyncClient, settings: Settings, model: str, user: str) -> str:
-    data = await groq.request(
-        client,
-        settings,
-        "POST",
-        "/chat/completions",
-        json={
-            "model": model,
-            "temperature": 0.2,
-            "max_tokens": 8000,
-            "messages": [
-                {"role": "system", "content": SYSTEM},
-                {"role": "user", "content": user},
-            ],
-        },
-    )
+    payload = {
+        "model": model,
+        "temperature": 0.2,
+        "max_tokens": MAX_OUTPUT_TOKENS,
+        "messages": [
+            {"role": "system", "content": SYSTEM},
+            {"role": "user", "content": user},
+        ],
+    }
+    options = _reasoning_options(model)
+    try:
+        data = await groq.request(client, settings, "POST", "/chat/completions", json={**payload, **options})
+    except groq.GroqError as exc:
+        # Option refusée par ce modèle : on réessaie sans.
+        if not options or exc.status != 400:
+            raise
+        data = await groq.request(client, settings, "POST", "/chat/completions", json=payload)
     choices = data.get("choices") or [{}]
     return (choices[0].get("message") or {}).get("content") or ""
 
@@ -144,6 +157,55 @@ async def _chat(client: httpx.AsyncClient, settings: Settings, model: str, user:
 # --------------------------------------------------------------------------
 # Traduction
 # --------------------------------------------------------------------------
+
+
+class _Translator:
+    """Envoie les lots au modèle ; change de modèle si son quota gratuit est épuisé."""
+
+    def __init__(self, client: httpx.AsyncClient, settings: Settings, models: list[str]) -> None:
+        self.client = client
+        self.settings = settings
+        self.models = models
+
+    async def ask(self, user: str) -> str:
+        while True:
+            try:
+                return await _chat(self.client, self.settings, self.models[0], user)
+            except groq.GroqQuotaExceeded:
+                # Chaque modèle a son propre quota gratuit : on passe au suivant.
+                if len(self.models) == 1:
+                    raise
+                self.models = self.models[1:]
+
+    async def batch(self, lines: list[str], start: int, end: int, done: list[str]) -> None:
+        try:
+            reply = await self.ask(_prompt(lines, start, end, done))
+        except groq.GroqTooLarge:
+            # Lot trop gros pour la limite par minute : on le coupe en deux.
+            if end - start <= 1:
+                raise
+            middle = (start + end) // 2
+            await self.batch(lines, start, middle, done)
+            await self.batch(lines, middle, end, done)
+            return
+        found = parse_numbered(reply, end - start)
+
+        # Lignes oubliées par le modèle : nouvel essai, uniquement pour elles.
+        missing = [i for i in range(start, end) if not found.get(i - start + 1)]
+        if missing:
+            retry = "\n".join(f"{n + 1}. {lines[i]}" for n, i in enumerate(missing))
+            try:
+                again = parse_numbered(
+                    await self.ask(f"Lignes à traduire ({len(missing)}) :\n{retry}"), len(missing)
+                )
+            except groq.GroqTooLarge:
+                again = {}
+            for n, i in enumerate(missing):
+                if again.get(n + 1):
+                    found[i - start + 1] = again[n + 1]
+
+        for i in range(start, end):
+            done[i] = found.get(i - start + 1, "") or "[…]"
 
 
 async def translate_lines(
@@ -161,27 +223,11 @@ async def translate_lines(
 
     try:
         async with httpx.AsyncClient(timeout=httpx.Timeout(settings.http_timeout, read=300.0)) as client:
-            model = await groq.translation_model(client, settings)
+            translator = _Translator(client, settings, await groq.translation_models(client, settings))
             for number, (start, end) in enumerate(batches):
                 if progress:
                     await progress(low + (high - low) * number / len(batches), "Traduction…")
-                reply = await _chat(client, settings, model, _prompt(lines, start, end, done))
-                found = parse_numbered(reply, end - start)
-
-                # Lignes oubliées par le modèle : nouvel essai, uniquement pour elles.
-                missing = [i for i in range(start, end) if not found.get(i - start + 1)]
-                if missing:
-                    retry = "\n".join(f"{n + 1}. {lines[i]}" for n, i in enumerate(missing))
-                    again = parse_numbered(
-                        await _chat(client, settings, model, f"Lignes à traduire ({len(missing)}) :\n{retry}"),
-                        len(missing),
-                    )
-                    for n, i in enumerate(missing):
-                        if again.get(n + 1):
-                            found[i - start + 1] = again[n + 1]
-
-                for i in range(start, end):
-                    done[i] = found.get(i - start + 1, "") or "[…]"
+                await translator.batch(lines, start, end, done)
     except groq.GroqError as exc:
         raise TranslationError(str(exc)) from exc
 

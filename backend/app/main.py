@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import shutil
 from pathlib import Path
 
 from fastapi import Depends, FastAPI, HTTPException, Query, Request
@@ -10,7 +9,8 @@ from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
-from .config import get_settings
+from . import groq
+from .config import get_settings, save_env_value
 from .jobs import JobStore
 from .media import MediaError, normalize_url
 from .pipeline import SUBTITLES_FILE, VIDEO_FILE
@@ -33,14 +33,31 @@ class JobRequest(BaseModel):
     url: str = Field(..., min_length=4)
 
 
+class SetupRequest(BaseModel):
+    groq_api_key: str = Field(..., min_length=8, max_length=200)
+
+
 @app.get("/api/health")
 async def health() -> dict:
     return {
         "status": "ok",
         "groq_key": bool(settings.groq_api_key),
-        "ffmpeg": bool(shutil.which("ffmpeg")),
         "auth_required": bool(settings.app_api_key),
     }
+
+
+@app.post("/api/setup", dependencies=[Depends(require_key)])
+async def setup(payload: SetupRequest) -> dict:
+    """Enregistre la clé Groq collée depuis l'iPhone, après l'avoir vérifiée."""
+    key = "".join(payload.groq_api_key.split())  # espaces ou retours à la ligne collés avec
+    try:
+        await groq.check_key(key, settings)
+    except groq.GroqError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    save_env_value("GROQ_API_KEY", key)
+    settings.groq_api_key = key
+    groq.reset_cache()
+    return {"ok": True}
 
 
 @app.post("/api/jobs", dependencies=[Depends(require_key)])

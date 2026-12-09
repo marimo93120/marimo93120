@@ -8,3 +8,5 @@ python-dotenv==1.0.1
 yt-dlp[default,pin-deno]==2026.11.23
 # ffmpeg fourni en paquet : rien à installer à la main
 imageio-ffmpeg==0.6.0
+# QR code à scanner avec l'iPhone
+segno==1.6.6

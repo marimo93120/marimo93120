@@ -2,63 +2,72 @@
 
 Tu colles le lien d'une vidéo (YouTube, Facebook, Instagram, TikTok…) en
 arabe. Tu obtiens la vidéo **sous-titrée en français**, avec le **texte
-français** en dessous.
+français** en dessous. Sur ton iPhone, même loin de chez toi.
 
-**Gratuit** : la transcription (Whisper) et la traduction passent par
-[Groq](https://console.groq.com), dont l'offre gratuite ne demande pas de carte
-bancaire. L'appli tourne sur ton ordinateur.
+**Gratuit.** La transcription et la traduction passent par
+[Groq](https://console.groq.com), gratuit et sans carte bancaire. Les vidéos
+sont récupérées par ton ordinateur : YouTube et Instagram bloquent les serveurs
+en ligne, pas les ordinateurs de particuliers.
 
-## Démarrer
+## Démarrer (une seule fois, 3 minutes)
 
-1. Installe [Python](https://www.python.org/downloads/) (3.10 ou plus récent ;
-   sous Windows, coche « Add python.exe to PATH »).
-2. Télécharge ce dossier.
-3. Double-clique sur :
-   - **Windows** : `lancer.bat`
-   - **Mac** : `lancer.command` (la première fois : clic droit → Ouvrir)
-   - **Linux** : `./lancer.sh`
-4. La première fois, il te demande ta **clé Groq** :
-   [console.groq.com/keys](https://console.groq.com/keys) → connexion avec
-   Google → *Create API Key* → copie-colle.
+Sur ton **ordinateur**, colle cette ligne puis appuie sur Entrée.
 
-La page s'ouvre toute seule. Garde la fenêtre du script ouverte tant que tu
-utilises l'appli.
+**Mac** — ouvre l'app *Terminal* (Cmd + Espace, tape « Terminal ») :
 
-## Sur le téléphone
+```bash
+curl -fsSL https://raw.githubusercontent.com/marimo93120/marimo93120/refs/heads/claude/modest-fermat-rl5v7d/installer/install.sh | bash
+```
 
-Le script affiche une adresse du type `http://192.168.1.20:8000`. Ouvre-la sur
-ton téléphone, **connecté au même Wi-Fi** que l'ordinateur. Pour l'avoir comme
-une app : Partager → *Sur l'écran d'accueil*.
+**Windows** — ouvre *PowerShell* (touche Windows, tape « PowerShell ») :
 
-> Hors de chez toi : [cloudflared](https://developers.cloudflare.com/cloudflare-one/connections/connect-networks/downloads/)
-> (gratuit) donne une adresse publique avec
-> `cloudflared tunnel --url http://localhost:8000`. Dans ce cas, mets un mot de
-> passe dans `APP_API_KEY` (fichier `.env`).
+```powershell
+irm https://raw.githubusercontent.com/marimo93120/marimo93120/refs/heads/claude/modest-fermat-rl5v7d/installer/install.ps1 | iex
+```
+
+Rien d'autre à installer : Python, ffmpeg et le reste arrivent tout seuls
+dans un dossier `Traducteur`. Au bout de 2 à 3 minutes, une page s'ouvre avec
+un **QR code**.
+
+## Sur l'iPhone
+
+1. Ouvre l'appareil photo, vise le QR code, touche le lien.
+2. La première fois, l'appli te demande une clé Groq gratuite : touche
+   « Crée ta clé ici », connecte-toi avec Google, « Create API Key », copie,
+   reviens et colle.
+3. Colle le lien d'une vidéo. C'est tout.
+
+Pour la garder comme une app : Partager → *Sur l'écran d'accueil*.
+
+## Les fois suivantes
+
+Double-clique sur **Traducteur** sur le bureau de l'ordinateur, puis scanne le
+nouveau QR code (l'adresse change à chaque lancement). Laisse la fenêtre
+ouverte : l'ordinateur ne se met pas en veille tant qu'elle l'est.
 
 ## Bon à savoir
 
-- **Limites gratuites de Groq** : largement suffisantes pour un usage
-  personnel (plusieurs heures de vidéo par jour). Si tu les dépasses, l'appli
-  patiente puis reprend toute seule ; au pire, réessaie un peu plus tard.
-- **Facebook / Instagram** demandent souvent d'être connecté. Mets dans `.env`
-  le navigateur où tu es connecté, par exemple
-  `YTDLP_COOKIES_FROM_BROWSER=chrome`, puis relance.
-- Les vidéos sont gardées 3 jours puis effacées. Durée maximale : 1 heure.
-- La qualité dépend de l'audio : l'arabe littéraire passe mieux que certains
-  dialectes.
-
-## Avec Docker (facultatif)
-
-```bash
-cp .env.example .env   # mets ta clé Groq dedans
-docker compose up -d --build
-```
+- L'adresse de l'iPhone est protégée par un mot de passe glissé dans le QR
+  code : quelqu'un qui ne l'a pas ne peut rien faire.
+- **Facebook / Instagram** demandent parfois d'être connecté. Dans le fichier
+  `Traducteur/.env`, ajoute la ligne `YTDLP_COOKIES_FROM_BROWSER=chrome` (ou
+  `safari`, `firefox`, `edge`) avec le navigateur où tu es connecté, puis relance.
+- Limites gratuites de Groq : de quoi traiter plusieurs heures de vidéo par
+  jour. Si elles sont atteintes, l'appli passe à un autre modèle, puis
+  t'indique quand réessayer.
+- Les vidéos sont effacées au bout de 3 jours. Durée maximale : 1 heure.
 
 ## Pour les curieux
 
 ```
-lien → yt-dlp (vidéo MP4) → Whisper sur Groq (texte arabe minuté)
-     → traduction phrase par phrase sur Groq → sous-titres WebVTT + texte
+iPhone ──https──▶ tunnel Cloudflare ──▶ ton ordinateur
+                                         ├─ yt-dlp : vidéo MP4
+                                         ├─ Whisper (Groq) : texte arabe minuté
+                                         └─ Groq : traduction phrase par phrase
+                                              → sous-titres WebVTT + texte
 ```
 
-Tests : `pip install pytest && python -m pytest tests -q`
+- `installer/` : les deux lignes d'installation.
+- `backend/app/launch.py` : serveur + tunnel + QR code.
+- Tests : `pip install pytest && python -m pytest tests -q`.
+- Docker : `docker compose up -d --build` (accès en réseau local seulement).
