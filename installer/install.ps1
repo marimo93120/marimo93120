@@ -12,8 +12,11 @@
 
     $Repo = "marimo93120/marimo93120"
     $Branch = "claude/modest-fermat-rl5v7d"
+    $UvVersion = "0.11.32"
+    # Python x64 partout, y compris sur les PC ARM (Snapdragon) qui l'emulent :
+    # certains composants (deno, ffmpeg) n'existent qu'en x64 pour Windows.
+    $PyRequest = "cpython-3.12-windows-x86_64-none"
     $Dir = if ($env:TRADUCTEUR_DIR) { $env:TRADUCTEUR_DIR } else { Join-Path $env:USERPROFILE "Traducteur" }
-    $PyVersion = "3.12"
 
     # Lance un programme et s'arrete s'il echoue (sans transformer ses messages en erreurs).
     function Invoke-Step([string]$What, [string]$Exe, [string[]]$Arguments) {
@@ -42,35 +45,40 @@
         }
         Copy-Item -Path (Join-Path $Src.FullName "*") -Destination $Dir -Recurse -Force
 
-        # 2. uv : installe Python et les dependances, sans droits administrateur
-        $Uv = (Get-Command uv -ErrorAction SilentlyContinue).Source
-        if (-not $Uv) {
-            $Uv = Join-Path $Dir ".tools\uv.exe"
-            if (-not (Test-Path $Uv)) {
-                Write-Host "Telechargement de uv (une seule fois)..."
-                $Arch = if ($env:PROCESSOR_ARCHITECTURE -eq "ARM64") { "aarch64" } else { "x86_64" }
-                $UvZip = Join-Path $Tmp "uv.zip"
-                Invoke-WebRequest -UseBasicParsing -Uri "https://github.com/astral-sh/uv/releases/latest/download/uv-$Arch-pc-windows-msvc.zip" -OutFile $UvZip
-                Expand-Archive -Path $UvZip -DestinationPath (Join-Path $Dir ".tools") -Force
-            }
+        # 2. uv (version fixe) : installe Python et les dependances, sans droits administrateur
+        $UvDir = Join-Path $Dir ".tools\uv-$UvVersion"
+        $Uv = Join-Path $UvDir "uv.exe"
+        if (-not (Test-Path $Uv)) {
+            Write-Host "Telechargement de uv (une seule fois)..."
+            $UvZip = Join-Path $Tmp "uv.zip"
+            Invoke-WebRequest -UseBasicParsing -Uri "https://github.com/astral-sh/uv/releases/download/$UvVersion/uv-x86_64-pc-windows-msvc.zip" -OutFile $UvZip
+            Expand-Archive -Path $UvZip -DestinationPath $UvDir -Force
         }
 
         Set-Location $Dir
         $Python = Join-Path $Dir ".venv\Scripts\python.exe"
         if (-not (Test-Path $Python)) {
-            Write-Host "Installation de Python $PyVersion (une seule fois, 1 a 2 minutes)..."
-            Invoke-Step "Installation de Python" $Uv @("venv", "--quiet", "--python", $PyVersion, ".venv")
+            Write-Host "Installation de Python 3.12 (une seule fois, 1 a 2 minutes)..."
+            $Venv = Join-Path $Dir ".venv"
+            if (Test-Path $Venv) { Remove-Item -Recurse -Force $Venv }
+            Invoke-Step "Installation de Python" $Uv @("venv", "--quiet", "--python", $PyRequest, ".venv")
         }
         Write-Host "Installation des composants..."
         Invoke-Step "Installation des composants" $Uv @("pip", "install", "--quiet", "--python", $Python, "-r", "backend\requirements.txt")
 
-        # 3. Raccourci sur le bureau pour les fois suivantes
-        $Desktop = [Environment]::GetFolderPath("Desktop")
-        if ($Desktop -and (Test-Path $Desktop)) {
+        # 3. Raccourci sur le bureau pour les fois suivantes (facultatif)
+        try {
+            $Desktop = [Environment]::GetFolderPath("Desktop")
             $Launcher = Join-Path $Desktop "Traducteur.bat"
-            $Bat = "@echo off`r`ncd /d `"%USERPROFILE%\Traducteur`"`r`n`".venv\Scripts\python.exe`" -m backend.app.launch`r`npause`r`n"
-            [IO.File]::WriteAllText($Launcher, $Bat, [Text.Encoding]::ASCII)
+            # %USERPROFILE% plutot que le chemin en clair : un accent dans le nom
+            # d'utilisateur (C:\Users\Eric avec accent) casserait le .bat.
+            $BatDir = if ($env:TRADUCTEUR_DIR) { $Dir } else { "%USERPROFILE%\Traducteur" }
+            $Bat = "@echo off`r`ncd /d `"$BatDir`"`r`n`".venv\Scripts\python.exe`" -m backend.app.launch`r`npause`r`n"
+            [IO.File]::WriteAllText($Launcher, $Bat, [Text.Encoding]::Default)
             Write-Host "Raccourci cree sur le bureau : Traducteur.bat"
+        }
+        catch {
+            Write-Host "(Raccourci sur le bureau non cree : pour relancer, recolle la meme ligne.)"
         }
     }
     finally {

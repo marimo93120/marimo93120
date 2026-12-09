@@ -98,12 +98,6 @@ def _ydl_options(settings: Settings, **extra) -> dict:
         "extract_flat": False,
         "socket_timeout": 30,
         "retries": 3,
-        "http_headers": {
-            "User-Agent": (
-                "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 "
-                "(KHTML, like Gecko) Chrome/126.0 Safari/537.36"
-            )
-        },
     }
     # YouTube exige un moteur JavaScript : deno (installé avec les dépendances),
     # sinon node ou bun s'ils sont présents sur la machine.
@@ -121,8 +115,10 @@ def _friendly_download_error(exc: Exception) -> MediaError:
     lowered = message.lower()
     if "login" in lowered or "cookies" in lowered or "rate-limit" in lowered:
         return MediaError(
-            "Cette vidéo est privée ou protégée : la plateforme demande une "
-            "connexion. Voir « Vidéos Facebook / Instagram » dans le README."
+            "La plateforme demande d'être connecté pour cette vidéo. Sur l'ordinateur, "
+            "ouvre le fichier Traducteur/.env, ajoute la ligne "
+            "YTDLP_COOKIES_FROM_BROWSER=firefox (ou chrome, safari, edge : le navigateur "
+            "où tu es connecté à ce site), puis relance le Traducteur."
         )
     if "unsupported url" in lowered:
         return MediaError("Ce site n'est pas pris en charge.")
@@ -266,18 +262,30 @@ def ffmpeg_path() -> str:
         raise MediaError("ffmpeg est introuvable. Relance le script d'installation.") from exc
 
 
+def video_format(side: int) -> str:
+    """Sélecteur yt-dlp : H.264 (lisible sur iPhone sans conversion), au plus `side`
+    pixels de côté — 1280 garde la qualité 720p en paysage comme en vertical."""
+    box = f"[width<=?{side}][height<=?{side}]"
+    h264 = "[vcodec~='^(avc|h264)']"
+    return f"bv*{h264}{box}+ba[ext=m4a]/b{h264}{box}/bv*{box}+ba/b{box}/bv*+ba/b"
+
+
+def scale_filter(side: int) -> str:
+    """Réduit la vidéo pour tenir dans un carré de `side` pixels (dimensions paires)."""
+    return (
+        f"scale='min({side},iw)':'min({side},ih)'"
+        ":force_original_aspect_ratio=decrease:force_divisible_by=2"
+    )
+
+
 def _download_video_sync(url: str, dest: Path, settings: Settings) -> Path:
     """Télécharge la vidéo en MP4 (H.264 de préférence : lisible partout, iPhone compris)."""
     dest.parent.mkdir(parents=True, exist_ok=True)
-    h = settings.max_video_height
+    side = settings.max_video_side
     options = _ydl_options(
         settings,
         skip_download=False,
-        format=(
-            f"bv*[vcodec^=avc1][height<={h}]+ba[ext=m4a]/"
-            f"b[ext=mp4][vcodec^=avc1][height<={h}]/"
-            f"bv*[height<={h}]+ba/b[height<={h}]/bv*+ba/b"
-        ),
+        format=video_format(side),
         merge_output_format="mp4",
         ffmpeg_location=ffmpeg_path(),
         outtmpl=str(dest.parent / "download.%(ext)s"),
@@ -293,31 +301,54 @@ def _download_video_sync(url: str, dest: Path, settings: Settings) -> Path:
         raise MediaError("Le téléchargement de la vidéo a échoué.")
     source = files[0]
 
-    if source.suffix == ".mp4" and _codecs(source) <= {"h264", "aac", "mp3"}:
-        source.replace(dest)
-    else:
+    streams = _streams(source)
+    if not streams["audio"]:
+        raise MediaError("Cette vidéo n'a pas de son : il n'y a rien à traduire.")
+
+    ffmpeg = ffmpeg_path()
+    has_video = bool(streams["video"])
+    maps = (["-map", "0:v:0"] if has_video else []) + ["-map", "0:a:0"]
+    playable = streams["video"] <= {"h264"} and streams["audio"] <= {"aac", "mp3"}
+    if playable:
+        # Simple réécriture du conteneur : l'index passe en tête du fichier,
+        # l'iPhone peut commencer la lecture sans tout télécharger.
+        try:
+            _run([ffmpeg, "-hide_banner", "-loglevel", "error", "-y", "-i", str(source),
+                  *maps, "-c", "copy", "-movflags", "+faststart", str(dest)])
+        except MediaError:
+            playable = False
+    if not playable:
         # Codec exotique (VP9, AV1, Opus…) : conversion pour rester lisible partout.
-        _run(
-            [
-                ffmpeg_path(), "-hide_banner", "-loglevel", "error", "-y",
-                "-i", str(source),
-                "-c:v", "libx264", "-preset", "veryfast", "-crf", "24",
-                "-vf", f"scale=-2:'min({h},ih)'",
-                "-c:a", "aac", "-b:a", "128k",
-                "-movflags", "+faststart",
-                str(dest),
-            ]
+        video_args = (
+            ["-c:v", "libx264", "-preset", "veryfast", "-crf", "24", "-pix_fmt", "yuv420p",
+             "-vf", scale_filter(side)]
+            if has_video
+            else []
         )
-        source.unlink(missing_ok=True)
+        _run([ffmpeg, "-hide_banner", "-loglevel", "error", "-y", "-i", str(source),
+              *maps, *video_args, "-c:a", "aac", "-b:a", "128k", "-movflags", "+faststart", str(dest)])
+    source.unlink(missing_ok=True)
     for leftover in dest.parent.glob("download.*"):
         leftover.unlink(missing_ok=True)
     return dest
 
 
-def _codecs(path: Path) -> set[str]:
-    """Codecs audio/vidéo d'un fichier, lus dans la sortie de `ffmpeg -i`."""
-    result = subprocess.run([ffmpeg_path(), "-hide_banner", "-i", str(path)], capture_output=True, text=True)
-    return set(re.findall(r"Stream #\S+.*?: (?:Video|Audio): (\w+)", result.stderr))
+def _streams(path: Path) -> dict[str, set[str]]:
+    """Codecs des flux vidéo et audio d'un fichier, lus dans la sortie de `ffmpeg -i`."""
+    result = subprocess.run(
+        [ffmpeg_path(), "-hide_banner", "-i", str(path)],
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        errors="replace",
+    )
+    found: dict[str, set[str]] = {"video": set(), "audio": set()}
+    for kind, codec in re.findall(r"Stream #\S+.*?: (Video|Audio): (\w+)", result.stderr):
+        # Les pochettes d'album (mjpeg/png en « attached pic ») ne sont pas de la vidéo.
+        if kind == "Video" and codec in ("mjpeg", "png"):
+            continue
+        found[kind.lower()].add(codec)
+    return found
 
 
 async def download_video(url: str, dest: Path, settings: Settings) -> Path:
@@ -325,7 +356,7 @@ async def download_video(url: str, dest: Path, settings: Settings) -> Path:
 
 
 def _run(cmd: list[str]) -> None:
-    result = subprocess.run(cmd, capture_output=True, text=True)
+    result = subprocess.run(cmd, capture_output=True, text=True, encoding="utf-8", errors="replace")
     if result.returncode != 0:
         tail = (result.stderr or "").strip().splitlines()[-3:]
         raise MediaError("ffmpeg a échoué : " + " ".join(tail)[:300])

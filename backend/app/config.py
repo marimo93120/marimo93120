@@ -59,7 +59,9 @@ class Settings(BaseSettings):
     # audio     : toujours transcrire la bande son
     transcript_source: Literal["auto", "audio"] = "auto"
     max_duration_seconds: int = 3600
-    max_video_height: int = 720
+    # Taille maximale de la vidéo (plus grand côté) : 1280 = qualité 720p,
+    # en paysage comme en vertical (Reels, Shorts, TikTok).
+    max_video_side: int = 1280
     chunk_seconds: int = 600
     audio_bitrate: str = "24k"
     ytdlp_cookies_file: str = ""

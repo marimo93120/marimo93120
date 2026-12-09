@@ -242,3 +242,125 @@ def test_model_choice_follows_preferences_then_family():
     available = ["whisper-large-v3-turbo", "llama-3.3-70b-versatile", "llama-guard-4"]
     assert _pick(("whisper-large-v3", "whisper-large-v3-turbo"), available, speech=True) == "whisper-large-v3-turbo"
     assert _pick(("absent",), available, speech=False) == "llama-3.3-70b-versatile"
+
+
+# --- Téléchargement : choix du format et préparation pour l'iPhone ----------
+
+import re  # noqa: E402
+import subprocess  # noqa: E402
+
+from yt_dlp import YoutubeDL  # noqa: E402
+
+from backend.app import media  # noqa: E402
+from backend.app.config import Settings  # noqa: E402
+
+
+def _fmt(fid, ext, vcodec, acodec, w=None, h=None, tbr=None):
+    return {"format_id": fid, "url": f"https://x/{fid}", "ext": ext, "vcodec": vcodec,
+            "acodec": acodec, "width": w, "height": h, "tbr": tbr, "protocol": "https"}
+
+
+def _chosen(formats):
+    info = {"id": "x", "title": "t", "extractor": "generic", "extractor_key": "Generic",
+            "webpage_url": "https://x", "formats": formats}
+    with YoutubeDL({"format": media.video_format(1280), "quiet": True, "simulate": True}) as ydl:
+        result = ydl.process_ie_result(info, download=False)
+    return [f["format_id"] for f in (result.get("requested_formats") or [result])]
+
+
+def test_format_keeps_720p_for_vertical_videos():
+    # YouTube Short 1080x1920 : on veut la version 720x1280, pas 360x640.
+    short = [_fmt("137", "mp4", "avc1.640028", "none", 1080, 1920, 4000),
+             _fmt("136", "mp4", "avc1.4d401f", "none", 720, 1280, 2000),
+             _fmt("134", "mp4", "avc1.4d401e", "none", 360, 640, 600),
+             _fmt("140", "m4a", "none", "mp4a.40.2", tbr=128)]
+    assert _chosen(short) == ["136", "140"]
+
+
+def test_format_prefers_h264_720p_for_landscape_videos():
+    landscape = [_fmt("137", "mp4", "avc1.640028", "none", 1920, 1080, 4000),
+                 _fmt("247", "webm", "vp9", "none", 1280, 720, 1500),
+                 _fmt("136", "mp4", "avc1.4d401f", "none", 1280, 720, 2000),
+                 _fmt("140", "m4a", "none", "mp4a.40.2", tbr=128),
+                 _fmt("251", "webm", "none", "opus", tbr=130)]
+    assert _chosen(landscape) == ["136", "140"]
+
+
+def test_format_picks_h264_on_tiktok_and_unknown_codecs_on_facebook():
+    tiktok = [_fmt("h265", "mp4", "h265", "aac", 1080, 1920, 3000),
+              _fmt("h264", "mp4", "h264", "aac", 720, 1280, 1500)]
+    assert _chosen(tiktok) == ["h264"]
+    facebook = [_fmt("sd", "mp4", None, None, tbr=800), _fmt("hd", "mp4", None, None, tbr=2000)]
+    assert _chosen(facebook) == ["hd"]
+
+
+FFMPEG = media.ffmpeg_path()
+
+
+def _make_clip(path, *, size="1080x1920", vcodec="libvpx-vp9", acodec="libopus", audio=True):
+    cmd = [FFMPEG, "-loglevel", "error", "-y", "-f", "lavfi", "-i", f"testsrc2=size={size}:rate=25:duration=1"]
+    if audio:
+        cmd += ["-f", "lavfi", "-i", "sine=duration=1"]
+    cmd += ["-c:v", vcodec]
+    if vcodec == "libvpx-vp9":
+        cmd += ["-deadline", "realtime"]
+    if audio:
+        cmd += ["-c:a", acodec]
+    subprocess.run(cmd + [str(path)], check=True)
+
+
+class _FakeYDL:
+    """Remplace yt-dlp : « télécharge » un fichier préparé à l'avance."""
+
+    source: Path | None = None
+
+    def __init__(self, options):
+        self.target = Path(options["outtmpl"].replace("%(ext)s", self.source.suffix.lstrip(".")))
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *exc):
+        return False
+
+    def extract_info(self, url, download):
+        self.target.write_bytes(self.source.read_bytes())
+
+
+def _download(tmp_path, monkeypatch, source):
+    _FakeYDL.source = source
+    monkeypatch.setattr(media, "YoutubeDL", _FakeYDL)
+    dest = tmp_path / "job" / "video.mp4"
+    media._download_video_sync("https://x", dest, Settings(data_dir=tmp_path, _env_file=None))
+    return dest
+
+
+def _faststart(path):
+    data = path.read_bytes()
+    return data.find(b"moov") < data.find(b"mdat")
+
+
+def test_vp9_vertical_video_is_converted_for_iphone(tmp_path, monkeypatch):
+    source = tmp_path / "src.webm"
+    _make_clip(source)
+    dest = _download(tmp_path, monkeypatch, source)
+    assert media._streams(dest) == {"video": {"h264"}, "audio": {"aac"}}
+    probe = subprocess.run([FFMPEG, "-hide_banner", "-i", str(dest)], capture_output=True, text=True).stderr
+    assert re.search(r"Video: h264.*? 720x1280", probe)
+    assert _faststart(dest)
+    assert sorted(p.name for p in dest.parent.iterdir()) == ["video.mp4"]
+
+
+def test_h264_video_is_only_remuxed(tmp_path, monkeypatch):
+    source = tmp_path / "src.mp4"
+    _make_clip(source, size="640x360", vcodec="libx264", acodec="aac")
+    dest = _download(tmp_path, monkeypatch, source)
+    assert media._streams(dest) == {"video": {"h264"}, "audio": {"aac"}}
+    assert _faststart(dest)
+
+
+def test_video_without_sound_is_refused_clearly(tmp_path, monkeypatch):
+    source = tmp_path / "src.mp4"
+    _make_clip(source, size="640x360", vcodec="libx264", audio=False)
+    with pytest.raises(MediaError, match="pas de son"):
+        _download(tmp_path, monkeypatch, source)

@@ -66,7 +66,8 @@ async def create_job(payload: JobRequest) -> JSONResponse:
         url = normalize_url(payload.url)
     except MediaError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
-    existing = store.find_recent_success(url)
+    # Même lien déjà traduit, ou en cours (page rechargée sur l'iPhone) : on le reprend.
+    existing = store.find_recent_success(url) or store.find_active(url)
     if existing:
         return JSONResponse({"id": existing.id})
     job = store.create(url)
@@ -101,15 +102,22 @@ def _job_file(job_id: str, name: str) -> Path:
     return path
 
 
+# Pas de cache chez Cloudflare : sinon il récupère toute la vidéo avant d'en
+# envoyer le premier octet, et la lecture tarde à démarrer sur l'iPhone.
+NO_STORE = {"Cache-Control": "no-store"}
+
+
 @app.get("/api/jobs/{job_id}/video.mp4", dependencies=[Depends(require_key)])
 async def job_video(job_id: str) -> FileResponse:
     # FileResponse gère les requêtes partielles (Range) exigées par Safari iOS.
-    return FileResponse(_job_file(job_id, VIDEO_FILE), media_type="video/mp4")
+    return FileResponse(_job_file(job_id, VIDEO_FILE), media_type="video/mp4", headers=NO_STORE)
 
 
 @app.get("/api/jobs/{job_id}/fr.vtt", dependencies=[Depends(require_key)])
 async def job_subtitles(job_id: str) -> FileResponse:
-    return FileResponse(_job_file(job_id, SUBTITLES_FILE), media_type="text/vtt; charset=utf-8")
+    return FileResponse(
+        _job_file(job_id, SUBTITLES_FILE), media_type="text/vtt; charset=utf-8", headers=NO_STORE
+    )
 
 
 if FRONTEND_DIR.is_dir():

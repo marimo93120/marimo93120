@@ -303,3 +303,34 @@ def test_installer_scripts_point_to_this_branch():
         content = (root / "installer" / name).read_text("utf-8")
         assert 'BRANCH="claude/modest-fermat-rl5v7d"' in content or '$Branch = "claude/modest-fermat-rl5v7d"' in content
         assert "codeload.github.com/$REPO" in content or "codeload.github.com/$Repo" in content
+
+
+def test_stopped_tunnel_is_never_reopened(tmp_path):
+    tunnel = launch.Tunnel(_fake_cloudflared(tmp_path, REAL_LOOKING_LOG, stay_alive=True), 8000)
+    assert tunnel.start() is not None
+    tunnel.stop()
+    assert not tunnel.alive()
+    assert tunnel.start() is None
+    assert not tunnel.alive()
+
+
+def test_same_link_resumes_the_running_job_and_video_is_not_cached(server):
+    main, client, _ = server
+    from backend.app.jobs import Job
+
+    running = Job(id="encours", url="https://www.youtube.com/watch?v=abc", status="running")
+    main.store.jobs[running.id] = running
+    response = client.post("/api/jobs?key=motdepasse", json={"url": "https://www.youtube.com/watch?v=abc"})
+    assert response.json() == {"id": "encours"}
+    assert len(main.store.jobs) == 1
+
+    done = Job(id="fini", url="https://youtu.be/z", status="done")
+    main.store.jobs[done.id] = done
+    folder = main.settings.job_dir(done.id)
+    folder.mkdir(parents=True)
+    (folder / "video.mp4").write_bytes(b"\x00" * 1000)
+    (folder / "fr.vtt").write_text("WEBVTT\n", encoding="utf-8")
+    for path in ("video.mp4", "fr.vtt"):
+        answer = client.get(f"/api/jobs/fini/{path}?key=motdepasse")
+        assert answer.status_code == 200
+        assert answer.headers["cache-control"] == "no-store"

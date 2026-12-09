@@ -103,6 +103,12 @@ class JobStore:
         shutil.rmtree(self.settings.job_dir(job_id), ignore_errors=True)
         return self.jobs.pop(job_id, None) is not None
 
+    def find_active(self, url: str) -> Job | None:
+        for job in self.jobs.values():
+            if job.url == url and job.status in ("queued", "running"):
+                return job
+        return None
+
     def find_recent_success(self, url: str) -> Job | None:
         for job in sorted(self.jobs.values(), key=lambda j: j.created_at, reverse=True):
             if (

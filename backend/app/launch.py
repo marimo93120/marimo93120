@@ -154,10 +154,23 @@ class Tunnel:
         self.process: subprocess.Popen | None = None
         self.url: str | None = None
         self.log: list[str] = []
+        self.closed = False
         self._ready = threading.Event()
+        self._lock = threading.Lock()
 
     def start(self) -> str | None:
-        self.stop()
+        with self._lock:
+            if self.closed:
+                return None
+            self._stop_process()
+            self._spawn()
+        self._ready.wait(TUNNEL_TIMEOUT)
+        if self.url is None:
+            with self._lock:
+                self._stop_process()
+        return self.url
+
+    def _spawn(self) -> None:
         self.url = None
         self.log = []
         self._ready.clear()
@@ -169,37 +182,43 @@ class Tunnel:
             text=True,
             encoding="utf-8",
             errors="replace",
-            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
         )
         threading.Thread(target=self._read, args=(self.process,), daemon=True).start()
-        self._ready.wait(TUNNEL_TIMEOUT)
-        if self.url is None:
-            self.stop()
-        return self.url
 
     def _read(self, process: subprocess.Popen) -> None:
         # On lit tout jusqu'au bout : un tuyau plein bloquerait cloudflared.
+        # Un ancien processus (avant reconnexion) ne touche plus à l'état.
         assert process.stdout is not None
         for line in process.stdout:
+            if process is not self.process:
+                continue
             self.log = (self.log + [line.rstrip()])[-30:]
             if self.url is None:
                 match = TUNNEL_RE.search(line)
                 if match:
                     self.url = match.group(0)
                     self._ready.set()
-        self._ready.set()
+        if process is self.process:
+            self._ready.set()
 
     def alive(self) -> bool:
         return self.process is not None and self.process.poll() is None
 
     def stop(self) -> None:
-        if self.alive():
-            assert self.process is not None
-            self.process.terminate()
+        """Arrêt définitif : plus aucun tunnel ne sera rouvert."""
+        with self._lock:
+            self.closed = True
+            self._stop_process()
+
+    def _stop_process(self) -> None:
+        # Détaché d'abord : son lecteur ignore aussitôt ce qu'il écrit encore.
+        process, self.process = self.process, None
+        if process is not None and process.poll() is None:
+            process.terminate()
             try:
-                self.process.wait(10)
+                process.wait(10)
             except subprocess.TimeoutExpired:
-                self.process.kill()
+                process.kill()
 
 
 def wait_until_ok(base_url: str, timeout: float) -> bool:
@@ -307,14 +326,18 @@ def announce(port: int, key: str, tunnel: Tunnel | None) -> None:
     show_connect_page(f"{tunnel.url}/?key={key}", public=True)
 
     # Si le tunnel tombe (coupure réseau, mise en veille…), on en rouvre un.
-    while True:
+    while not tunnel.closed:
         time.sleep(5)
-        if tunnel.alive():
+        if tunnel.closed or tunnel.alive():
             continue
         say("Connexion perdue, nouvelle adresse en cours…")
         while tunnel.start() is None:
+            if tunnel.closed:
+                return
             time.sleep(30)
         wait_until_ok(tunnel.url, REACHABLE_TIMEOUT)
+        if tunnel.closed:
+            return
         say("Nouvelle adresse : rescanne le QR code avec ton iPhone.")
         show_connect_page(f"{tunnel.url}/?key={key}", public=True)
 
