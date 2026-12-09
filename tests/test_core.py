@@ -10,7 +10,6 @@ import pytest
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from backend.app.media import MediaError, is_supported, normalize_url  # noqa: E402
-from backend.app.pipeline import render_export  # noqa: E402
 from backend.app.transcript import (  # noqa: E402
     Segment,
     format_clock,
@@ -19,7 +18,6 @@ from backend.app.transcript import (  # noqa: E402
     parse_vtt,
     to_srt,
 )
-from backend.app.translate import build_blocks  # noqa: E402
 
 
 # --- URLs ------------------------------------------------------------------
@@ -114,26 +112,10 @@ def test_parse_srt_via_common_parser():
 # --- Découpage en blocs ----------------------------------------------------
 
 
-def test_build_blocks_respects_size_and_sentences():
-    segments = [Segment(i, i + 1, "phrase numéro %d." % i) for i in range(40)]
-    blocks = build_blocks(segments, max_chars=100)
-    assert len(blocks) > 1
-    assert all(len(b.source) <= 220 for b in blocks)
-    # Rien ne doit être perdu.
-    rebuilt = " ".join(b.source for b in blocks)
-    assert rebuilt.count("phrase numéro") == 40
-    assert blocks[0].start == 0.0
-    assert blocks[-1].end == 40.0
 
 
-def test_build_blocks_single_short_input():
-    blocks = build_blocks([Segment(0, 2, "Court.")])
-    assert len(blocks) == 1
-    assert blocks[0].source == "Court."
 
 
-def test_build_blocks_empty():
-    assert build_blocks([]) == []
 
 
 # --- Formatage et export ---------------------------------------------------
@@ -153,39 +135,14 @@ def test_to_srt():
     assert "Au revoir" in srt
 
 
-RESULT = {
-    "video": {"title": "Title", "title_fr": "Titre", "url": "https://x/1", "uploader": "Chaîne", "duration_label": "2:00"},
-    "transcript": {"text": "original text"},
-    "french": {
-        "text": "Bonjour\n\nAu revoir",
-        "summary": "**En bref :** test.",
-        "blocks": [
-            {"start": 0, "end": 2, "timecode": "0:00", "source": "hi", "fr": "Bonjour"},
-            {"start": 2, "end": 4, "timecode": "0:02", "source": "bye", "fr": "Au revoir"},
-        ],
-    },
-}
 
 
-def test_export_txt():
-    content, media_type = render_export(RESULT, "txt")
-    assert content == "Bonjour\n\nAu revoir"
-    assert "text/plain" in media_type
 
 
-def test_export_original_is_split_in_passages():
-    assert render_export(RESULT, "original")[0] == "hi\n\nbye"
 
 
-def test_export_original_without_blocks_falls_back_to_transcript():
-    result = {**RESULT, "french": {"blocks": []}}
-    assert render_export(result, "original")[0] == "original text"
 
 
-def test_export_bilingual_pairs_source_and_translation():
-    content, _ = render_export(RESULT, "bilingual")
-    assert "[0:00]\nhi\nBonjour" in content
-    assert "[0:02]\nbye\nAu revoir" in content
 
 
 # --- Choix de la piste de sous-titres ------------------------------------
@@ -214,19 +171,74 @@ def test_auto_captions_without_spoken_language_are_skipped():
     assert _pick_track({"fr": FMT, "en": FMT}, ("ar",), automatic=True) is None
 
 
-def test_export_srt_uses_translation():
-    content, media_type = render_export(RESULT, "srt")
-    assert "Bonjour" in content and "00:00:00,000 --> 00:00:02,000" in content
-    assert "subrip" in media_type
 
 
-def test_export_markdown_has_title_and_summary():
-    content, _ = render_export(RESULT, "md")
-    assert content.startswith("# Titre")
-    assert "## Résumé" in content
-    assert "**[0:02]** Au revoir" in content
 
 
-def test_export_timecoded():
-    content, _ = render_export(RESULT, "timecoded")
-    assert "[0:00] Bonjour" in content
+
+
+# --- Traduction : préparation et mise en forme ------------------------------
+
+from backend.app.groq import _pick  # noqa: E402
+from backend.app.translate import (  # noqa: E402
+    _batches,
+    build_cues,
+    parse_numbered,
+    regroup,
+    to_paragraphs,
+)
+
+
+def test_regroup_merges_short_fragments():
+    fragments = [Segment(0, 0.8, "بسم"), Segment(0.8, 1.6, "الله"), Segment(1.6, 3, "الرحمن الرحيم.")]
+    merged = regroup(fragments)
+    assert len(merged) == 1
+    assert merged[0].text == "بسم الله الرحمن الرحيم."
+    assert (merged[0].start, merged[0].end) == (0, 3)
+
+
+def test_regroup_keeps_long_sentences_apart():
+    a = Segment(0, 4, "Une première phrase assez longue pour tenir seule.")
+    b = Segment(4, 8, "Une seconde phrase tout aussi longue que la première.")
+    assert len(regroup([a, b])) == 2
+
+
+def test_regroup_never_exceeds_cue_limits():
+    words = [Segment(i * 0.5, i * 0.5 + 0.5, "كلمة") for i in range(60)]
+    for cue in regroup(words):
+        assert cue.end - cue.start <= 7.0
+        assert len(cue.text) <= 84
+
+
+def test_parse_numbered_tolerates_formats_and_thinking():
+    reply = "<think>je réfléchis</think>\n1. Bonjour\n2) Au revoir\n3 - **Merci**\nbruit\n9. hors limite"
+    assert parse_numbered(reply, 3) == {1: "Bonjour", 2: "Au revoir", 3: "Merci"}
+
+
+def test_batches_cover_every_line_once():
+    lines = ["x" * 300] * 30
+    batches = _batches(lines)
+    covered = [i for start, end in batches for i in range(start, end)]
+    assert covered == list(range(30))
+    assert all(sum(len(lines[i]) for i in range(s, e)) <= 2500 + 300 for s, e in batches)
+
+
+def test_build_cues_splits_long_lines_and_keeps_timing():
+    seg = Segment(10, 16, "x")
+    long_fr = "Ceci est une phrase française assez longue, qui dépasse la limite, et doit donc être coupée en deux sous-titres."
+    cues = build_cues([seg], [long_fr])
+    assert len(cues) == 2
+    assert cues[0].start == 10 and abs(cues[-1].end - 16) < 0.01
+    assert all(len(c.text) <= 84 for c in cues)
+    assert " ".join(c.text for c in cues) == long_fr
+
+
+def test_paragraphs_break_on_pauses():
+    segs = [Segment(0, 2, "a"), Segment(2, 4, "b"), Segment(10, 12, "c")]
+    assert to_paragraphs(segs, ["Un.", "Deux.", "Trois."]) == "Un. Deux.\n\nTrois."
+
+
+def test_model_choice_follows_preferences_then_family():
+    available = ["whisper-large-v3-turbo", "llama-3.3-70b-versatile", "llama-guard-4"]
+    assert _pick(("whisper-large-v3", "whisper-large-v3-turbo"), available, speech=True) == "whisper-large-v3-turbo"
+    assert _pick(("absent",), available, speech=False) == "llama-3.3-70b-versatile"

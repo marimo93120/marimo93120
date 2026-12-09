@@ -1,83 +1,45 @@
-"""API FastAPI + service des fichiers statiques de la PWA."""
+"""Serveur : API + vidéo + sous-titres + interface."""
 
 from __future__ import annotations
 
-import re
+import shutil
 from pathlib import Path
 
 from fastapi import Depends, FastAPI, HTTPException, Query, Request
-from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import FileResponse, JSONResponse, PlainTextResponse
+from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
-from .config import Settings, get_settings
+from .config import get_settings
 from .jobs import JobStore
 from .media import MediaError, normalize_url
-from .pipeline import render_export
+from .pipeline import SUBTITLES_FILE, VIDEO_FILE
 
 FRONTEND_DIR = Path(__file__).resolve().parents[2] / "frontend"
 
-app = FastAPI(
-    title="Traducteur de vidéos",
-    description="Transcrit et traduit en français les vidéos YouTube, Facebook et Instagram.",
-    version="1.0.0",
-)
-
+app = FastAPI(title="Traducteur vidéo", version="2.0.0")
 settings = get_settings()
 store = JobStore(settings)
 
-app.add_middleware(
-    CORSMiddleware,
-    allow_origins=[o.strip() for o in settings.cors_origins.split(",") if o.strip()],
-    allow_methods=["*"],
-    allow_headers=["*"],
-)
-
-
-# --------------------------------------------------------------------------
-# Sécurité
-# --------------------------------------------------------------------------
-
 
 async def require_key(request: Request, key: str | None = Query(default=None)) -> None:
+    """Mot de passe facultatif (APP_API_KEY), pour une adresse publique."""
     expected = settings.app_api_key
-    if not expected:
-        return
-    provided = request.headers.get("x-api-key") or key
-    if provided != expected:
-        raise HTTPException(status_code=401, detail="Clé d'accès invalide ou manquante.")
-
-
-# --------------------------------------------------------------------------
-# Schémas
-# --------------------------------------------------------------------------
+    if expected and (request.headers.get("x-api-key") or key) != expected:
+        raise HTTPException(status_code=401, detail="Mot de passe incorrect.")
 
 
 class JobRequest(BaseModel):
-    url: str = Field(..., min_length=4, description="Lien de la vidéo à traduire")
-    force: bool = Field(default=False, description="Ignorer le résultat déjà en cache")
-
-
-# --------------------------------------------------------------------------
-# Routes API
-# --------------------------------------------------------------------------
+    url: str = Field(..., min_length=4)
 
 
 @app.get("/api/health")
 async def health() -> dict:
-    import shutil
-
     return {
         "status": "ok",
-        "stt_provider": settings.stt_provider,
-        "stt_model": settings.stt_model_name,
-        "stt_key": bool(settings.stt_key),
-        "anthropic_key": bool(settings.anthropic_api_key),
-        "translation_model": settings.translation_model,
+        "groq_key": bool(settings.groq_api_key),
         "ffmpeg": bool(shutil.which("ffmpeg")),
         "auth_required": bool(settings.app_api_key),
-        "transcript_source": settings.transcript_source,
     }
 
 
@@ -87,98 +49,56 @@ async def create_job(payload: JobRequest) -> JSONResponse:
         url = normalize_url(payload.url)
     except MediaError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
-
-    if not payload.force:
-        existing = store.find_recent_success(url)
-        if existing:
-            return JSONResponse({"id": existing.id, "cached": True})
-
+    existing = store.find_recent_success(url)
+    if existing:
+        return JSONResponse({"id": existing.id})
     job = store.create(url)
-    return JSONResponse({"id": job.id, "cached": False}, status_code=202)
+    return JSONResponse({"id": job.id}, status_code=202)
 
 
-@app.get("/api/jobs", dependencies=[Depends(require_key)])
-async def list_jobs(limit: int = Query(default=30, ge=1, le=200)) -> dict:
-    return {"jobs": store.list(limit)}
+def _job_or_404(job_id: str):
+    job = store.get(job_id)
+    if not job:
+        raise HTTPException(status_code=404, detail="Introuvable.")
+    return job
 
 
 @app.get("/api/jobs/{job_id}", dependencies=[Depends(require_key)])
 async def get_job(job_id: str) -> dict:
-    job = store.get(job_id)
-    if not job:
-        raise HTTPException(status_code=404, detail="Traduction introuvable.")
+    job = _job_or_404(job_id)
     return {
         "id": job.id,
-        "url": job.url,
         "status": job.status,
         "progress": job.progress,
         "step": job.step,
         "error": job.error,
-        "created_at": job.created_at,
-        "finished_at": job.finished_at,
         "result": job.result,
     }
 
 
-@app.delete("/api/jobs/{job_id}", dependencies=[Depends(require_key)])
-async def delete_job(job_id: str) -> dict:
-    if not store.delete(job_id):
-        raise HTTPException(status_code=404, detail="Traduction introuvable.")
-    return {"deleted": True}
+def _job_file(job_id: str, name: str) -> Path:
+    _job_or_404(job_id)
+    path = settings.job_dir(job_id) / name
+    if not path.is_file():
+        raise HTTPException(status_code=404, detail="Fichier indisponible.")
+    return path
 
 
-@app.get("/api/jobs/{job_id}/export", dependencies=[Depends(require_key)])
-async def export_job(
-    job_id: str,
-    format: str = Query(default="txt", pattern="^(txt|md|srt|vtt|timecoded|original|bilingual)$"),
-    download: bool = Query(default=False),
-) -> PlainTextResponse:
-    job = store.get(job_id)
-    if not job or not job.result:
-        raise HTTPException(status_code=404, detail="Traduction non disponible.")
-    content, media_type = render_export(job.result, format)
-    headers = {}
-    if download:
-        title = job.result.get("video", {}).get("title_fr") or "traduction"
-        slug = re.sub(r"[^\w\-]+", "-", title, flags=re.UNICODE).strip("-")[:60] or "traduction"
-        extension = {"timecoded": "txt", "original": "txt", "bilingual": "txt"}.get(format, format)
-        headers["Content-Disposition"] = f'attachment; filename="{slug}.{extension}"'
-    return PlainTextResponse(content, media_type=media_type, headers=headers)
+@app.get("/api/jobs/{job_id}/video.mp4", dependencies=[Depends(require_key)])
+async def job_video(job_id: str) -> FileResponse:
+    # FileResponse gère les requêtes partielles (Range) exigées par Safari iOS.
+    return FileResponse(_job_file(job_id, VIDEO_FILE), media_type="video/mp4")
 
 
-# --------------------------------------------------------------------------
-# Raccourci iOS : un seul appel, réponse texte brute quand c'est terminé
-# --------------------------------------------------------------------------
+@app.get("/api/jobs/{job_id}/fr.vtt", dependencies=[Depends(require_key)])
+async def job_subtitles(job_id: str) -> FileResponse:
+    return FileResponse(_job_file(job_id, SUBTITLES_FILE), media_type="text/vtt; charset=utf-8")
 
-
-@app.post("/api/shortcut", dependencies=[Depends(require_key)])
-async def shortcut(payload: JobRequest) -> dict:
-    """Point d'entrée pratique pour l'app Raccourcis : renvoie l'ID à sonder."""
-    response = await create_job(payload)
-    import json as _json
-
-    data = _json.loads(bytes(response.body).decode("utf-8"))
-    data["poll_url"] = f"/api/jobs/{data['id']}"
-    return data
-
-
-# --------------------------------------------------------------------------
-# Frontend (PWA)
-# --------------------------------------------------------------------------
 
 if FRONTEND_DIR.is_dir():
 
     @app.get("/")
     async def index() -> FileResponse:
-        return FileResponse(FRONTEND_DIR / "index.html")
-
-    @app.get("/sw.js")
-    async def service_worker() -> FileResponse:
-        # Le service worker doit être servi depuis la racine pour couvrir tout le site.
-        return FileResponse(
-            FRONTEND_DIR / "sw.js",
-            media_type="application/javascript",
-            headers={"Cache-Control": "no-cache"},
-        )
+        return FileResponse(FRONTEND_DIR / "index.html", headers={"Cache-Control": "no-cache"})
 
     app.mount("/", StaticFiles(directory=FRONTEND_DIR, html=True), name="frontend")

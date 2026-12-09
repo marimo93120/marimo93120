@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import shutil
 import time
 import uuid
 from dataclasses import asdict, dataclass, field
@@ -11,7 +12,7 @@ from pathlib import Path
 
 from .config import Settings
 from .media import MediaError
-from .pipeline import run_pipeline
+from .pipeline import VIDEO_FILE, run_pipeline
 from .stt import TranscriptionError
 from .translate import TranslationError
 
@@ -37,7 +38,7 @@ class Job:
         result = data.pop("result", None)
         if result:
             data["video"] = result.get("video")
-            data["preview"] = (result.get("french", {}).get("text") or "")[:220]
+            data["preview"] = (result.get("text") or "")[:220]
         return data
 
 
@@ -63,6 +64,7 @@ class JobStore:
                 continue
             if data.get("created_at", 0) < cutoff:
                 path.unlink(missing_ok=True)
+                shutil.rmtree(self.settings.job_dir(data.get("id", "_")), ignore_errors=True)
                 continue
             # Un travail interrompu par un redémarrage ne peut pas reprendre.
             if data.get("status") in ("queued", "running"):
@@ -98,11 +100,16 @@ class JobStore:
         if task and not task.done():
             task.cancel()
         self._path(job_id).unlink(missing_ok=True)
+        shutil.rmtree(self.settings.job_dir(job_id), ignore_errors=True)
         return self.jobs.pop(job_id, None) is not None
 
     def find_recent_success(self, url: str) -> Job | None:
         for job in sorted(self.jobs.values(), key=lambda j: j.created_at, reverse=True):
-            if job.url == url and job.status == "done":
+            if (
+                job.url == url
+                and job.status == "done"
+                and (self.settings.job_dir(job.id) / VIDEO_FILE).exists()
+            ):
                 return job
         return None
 
@@ -118,7 +125,9 @@ class JobStore:
                 job.status = "running"
                 await progress(0.02, "Démarrage…")
                 self._save(job)
-                job.result = await run_pipeline(job.url, self.settings, progress)
+                job_dir = self.settings.job_dir(job.id)
+                job_dir.mkdir(parents=True, exist_ok=True)
+                job.result = await run_pipeline(job.url, job_dir, self.settings, progress)
             job.status = "done"
             job.step = "Terminé"
             job.progress = 1.0
@@ -128,6 +137,7 @@ class JobStore:
             self._save(job)
             raise
         except EXPECTED_ERRORS as exc:
+            shutil.rmtree(self.settings.job_dir(job.id), ignore_errors=True)
             job.status = "error"
             job.error = str(exc)
             job.step = "Échec"

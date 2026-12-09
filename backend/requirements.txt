@@ -3,6 +3,8 @@ uvicorn[standard]==0.34.0
 pydantic==2.10.4
 pydantic-settings==2.7.0
 httpx==0.28.1
-yt-dlp==2025.6.30
 python-dotenv==1.0.1
-anthropic==2.17.0
+# Téléchargement des vidéos + moteur JavaScript exigé par YouTube (deno)
+yt-dlp[default,pin-deno]==2026.11.23
+# ffmpeg fourni en paquet : rien à installer à la main
+imageio-ffmpeg==0.6.0

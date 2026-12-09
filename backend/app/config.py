@@ -10,18 +10,20 @@ from pydantic_settings import BaseSettings, SettingsConfigDict
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 
-# Réglages par défaut selon le fournisseur de transcription.
-STT_DEFAULTS = {
-    "groq": {
-        "base_url": "https://api.groq.com/openai/v1",
-        # large-v3 (et non la version turbo) : nettement plus fiable en arabe.
-        "model": "whisper-large-v3",
-    },
-    "openai": {
-        "base_url": "https://api.openai.com/v1",
-        "model": "whisper-1",
-    },
-}
+GROQ_BASE_URL = "https://api.groq.com/openai/v1"
+
+# Modèles essayés dans cet ordre. L'application interroge Groq au démarrage
+# et prend le premier réellement disponible : la liste de Groq évolue, l'app
+# continue de marcher sans qu'on touche au code.
+STT_PREFERENCES = ("whisper-large-v3", "whisper-large-v3-turbo")
+TRANSLATION_PREFERENCES = (
+    "openai/gpt-oss-120b",
+    "moonshotai/kimi-k2-instruct-0905",
+    "moonshotai/kimi-k2-instruct",
+    "llama-3.3-70b-versatile",
+    "qwen/qwen3-32b",
+    "meta-llama/llama-4-maverick-17b-128e-instruct",
+)
 
 
 class Settings(BaseSettings):
@@ -31,63 +33,37 @@ class Settings(BaseSettings):
         extra="ignore",
     )
 
-    # --- Sécurité -------------------------------------------------------
-    # Si renseignée, chaque appel API doit porter l'en-tête X-API-Key
-    # (ou le paramètre ?key=, pratique pour le Raccourci iOS).
+    # --- Groq : transcription ET traduction, offre gratuite ------------
+    groq_api_key: str = ""
+    groq_base_url: str = GROQ_BASE_URL
+    # Vide = choix automatique parmi les modèles disponibles.
+    stt_model: str = ""
+    translation_model: str = ""
+
+    # Langue parlée dans les vidéos (vide = détection automatique).
+    source_language: str = "ar"
+
+    # --- Accès ------------------------------------------------------------
+    # Si renseignée, l'interface demande ce mot de passe une fois.
     app_api_key: str = ""
-    cors_origins: str = "*"
 
     # --- Stockage -------------------------------------------------------
     data_dir: Path = REPO_ROOT / "data"
-    job_retention_days: int = 14
-    max_concurrent_jobs: int = 2
-
-    # --- Transcription (Whisper) ---------------------------------------
-    stt_provider: Literal["groq", "openai"] = "groq"
-    stt_model: str = ""
-    stt_base_url: str = ""
-    groq_api_key: str = ""
-    openai_api_key: str = ""
-    # Langue parlée dans les vidéos (code ISO 639-1). « ar » par défaut :
-    # Whisper n'a plus à deviner la langue, et les sous-titres originaux en
-    # arabe passent avant les pistes traduites automatiquement.
-    # Laisse vide pour la détection automatique.
-    source_language: str = "ar"
-
-    # --- Traduction (Claude) -------------------------------------------
-    anthropic_api_key: str = ""
-    anthropic_base_url: str = "https://api.anthropic.com"
-    translation_model: str = "claude-opus-5-5"
-    # low / medium / high : profondeur de réflexion de Claude pendant la traduction.
-    translation_effort: Literal["low", "medium", "high"] = "medium"
-    make_summary: bool = True
+    # Les vidéos prennent de la place : elles sont effacées au bout de N jours.
+    job_retention_days: int = 3
+    max_concurrent_jobs: int = 1
 
     # --- Extraction média ----------------------------------------------
-    # auto      : sous-titres manuels > audio (Whisper) > sous-titres auto
-    # subtitles : uniquement les sous-titres publiés par la plateforme
+    # auto      : sous-titres publiés dans la langue parlée, sinon audio
     # audio     : toujours transcrire la bande son
-    transcript_source: Literal["auto", "subtitles", "audio"] = "auto"
-    max_duration_seconds: int = 5400  # 90 minutes
-    chunk_seconds: int = 600  # découpage audio envoyé à Whisper
+    transcript_source: Literal["auto", "audio"] = "auto"
+    max_duration_seconds: int = 3600
+    max_video_height: int = 720
+    chunk_seconds: int = 600
     audio_bitrate: str = "24k"
     ytdlp_cookies_file: str = ""
     ytdlp_cookies_from_browser: str = ""
     http_timeout: float = 120.0
-
-    # --- Divers ---------------------------------------------------------
-    request_timeout_seconds: int = 3600
-
-    @property
-    def stt_key(self) -> str:
-        return self.groq_api_key if self.stt_provider == "groq" else self.openai_api_key
-
-    @property
-    def stt_url(self) -> str:
-        return self.stt_base_url or STT_DEFAULTS[self.stt_provider]["base_url"]
-
-    @property
-    def stt_model_name(self) -> str:
-        return self.stt_model or STT_DEFAULTS[self.stt_provider]["model"]
 
     @property
     def source_lang(self) -> str:
@@ -100,6 +76,9 @@ class Settings(BaseSettings):
     @property
     def work_dir(self) -> Path:
         return self.data_dir / "work"
+
+    def job_dir(self, job_id: str) -> Path:
+        return self.jobs_dir / job_id
 
 
 @lru_cache

@@ -78,6 +78,16 @@ def is_supported(url: str) -> bool:
     return any(host == h or host.endswith("." + h) for h in SUPPORTED_HOSTS)
 
 
+def _deno_config() -> dict:
+    """Chemin du deno installé par pip (il n'est pas forcément dans le PATH)."""
+    try:
+        import deno
+
+        return {"path": deno.find_deno_bin()}
+    except Exception:
+        return {}
+
+
 def _ydl_options(settings: Settings, **extra) -> dict:
     options: dict = {
         "quiet": True,
@@ -95,6 +105,9 @@ def _ydl_options(settings: Settings, **extra) -> dict:
             )
         },
     }
+    # YouTube exige un moteur JavaScript : deno (installé avec les dépendances),
+    # sinon node ou bun s'ils sont présents sur la machine.
+    options["js_runtimes"] = {"deno": _deno_config(), "node": {}, "bun": {}}
     if settings.ytdlp_cookies_file:
         options["cookiefile"] = settings.ytdlp_cookies_file
     if settings.ytdlp_cookies_from_browser:
@@ -109,7 +122,7 @@ def _friendly_download_error(exc: Exception) -> MediaError:
     if "login" in lowered or "cookies" in lowered or "rate-limit" in lowered:
         return MediaError(
             "Cette vidéo est privée ou protégée : la plateforme demande une "
-            "connexion. Configure YTDLP_COOKIES_FILE pour y accéder."
+            "connexion. Voir « Vidéos Facebook / Instagram » dans le README."
         )
     if "unsupported url" in lowered:
         return MediaError("Ce site n'est pas pris en charge.")
@@ -241,23 +254,33 @@ async def fetch_subtitles(
 
 
 def ffmpeg_path() -> str:
+    """ffmpeg du système s'il existe, sinon celui fourni par le paquet imageio-ffmpeg."""
     path = shutil.which("ffmpeg")
-    if not path:
-        raise MediaError(
-            "ffmpeg est introuvable sur le serveur. Installe-le "
-            "(apt install ffmpeg) ou utilise l'image Docker fournie."
-        )
-    return path
+    if path:
+        return path
+    try:
+        import imageio_ffmpeg
+
+        return imageio_ffmpeg.get_ffmpeg_exe()
+    except Exception as exc:  # pragma: no cover - dépend de l'installation
+        raise MediaError("ffmpeg est introuvable. Relance le script d'installation.") from exc
 
 
-def _download_audio_sync(url: str, workdir: Path, settings: Settings) -> Path:
-    template = str(workdir / "source.%(ext)s")
+def _download_video_sync(url: str, dest: Path, settings: Settings) -> Path:
+    """Télécharge la vidéo en MP4 (H.264 de préférence : lisible partout, iPhone compris)."""
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    h = settings.max_video_height
     options = _ydl_options(
         settings,
         skip_download=False,
-        format="bestaudio/worstvideo+bestaudio/best",
-        outtmpl=template,
-        keepvideo=False,
+        format=(
+            f"bv*[vcodec^=avc1][height<={h}]+ba[ext=m4a]/"
+            f"b[ext=mp4][vcodec^=avc1][height<={h}]/"
+            f"bv*[height<={h}]+ba/b[height<={h}]/bv*+ba/b"
+        ),
+        merge_output_format="mp4",
+        ffmpeg_location=ffmpeg_path(),
+        outtmpl=str(dest.parent / "download.%(ext)s"),
     )
     with YoutubeDL(options) as ydl:
         try:
@@ -265,14 +288,40 @@ def _download_audio_sync(url: str, workdir: Path, settings: Settings) -> Path:
         except DownloadError as exc:  # pragma: no cover - dépend du réseau
             raise _friendly_download_error(exc) from exc
 
-    files = sorted(workdir.glob("source.*"), key=lambda p: p.stat().st_size, reverse=True)
+    files = sorted(dest.parent.glob("download.*"), key=lambda p: p.stat().st_size, reverse=True)
     if not files:
-        raise MediaError("Le téléchargement de la bande son a échoué.")
-    return files[0]
+        raise MediaError("Le téléchargement de la vidéo a échoué.")
+    source = files[0]
+
+    if source.suffix == ".mp4" and _codecs(source) <= {"h264", "aac", "mp3"}:
+        source.replace(dest)
+    else:
+        # Codec exotique (VP9, AV1, Opus…) : conversion pour rester lisible partout.
+        _run(
+            [
+                ffmpeg_path(), "-hide_banner", "-loglevel", "error", "-y",
+                "-i", str(source),
+                "-c:v", "libx264", "-preset", "veryfast", "-crf", "24",
+                "-vf", f"scale=-2:'min({h},ih)'",
+                "-c:a", "aac", "-b:a", "128k",
+                "-movflags", "+faststart",
+                str(dest),
+            ]
+        )
+        source.unlink(missing_ok=True)
+    for leftover in dest.parent.glob("download.*"):
+        leftover.unlink(missing_ok=True)
+    return dest
 
 
-async def download_audio(url: str, workdir: Path, settings: Settings) -> Path:
-    return await asyncio.to_thread(_download_audio_sync, url, workdir, settings)
+def _codecs(path: Path) -> set[str]:
+    """Codecs audio/vidéo d'un fichier, lus dans la sortie de `ffmpeg -i`."""
+    result = subprocess.run([ffmpeg_path(), "-hide_banner", "-i", str(path)], capture_output=True, text=True)
+    return set(re.findall(r"Stream #\S+.*?: (?:Video|Audio): (\w+)", result.stderr))
+
+
+async def download_video(url: str, dest: Path, settings: Settings) -> Path:
+    return await asyncio.to_thread(_download_video_sync, url, dest, settings)
 
 
 def _run(cmd: list[str]) -> None:
