@@ -43,7 +43,8 @@ Pour la garder comme une app : Partager → *Sur l'écran d'accueil*.
 
 Double-clique sur **Traducteur** sur le bureau de l'ordinateur, puis scanne le
 nouveau QR code (l'adresse change à chaque lancement). Laisse la fenêtre
-ouverte : l'ordinateur ne se met pas en veille tant qu'elle l'est.
+ouverte : l'ordinateur ne se met pas en veille tant qu'elle l'est (mais ne
+referme pas le capot d'un portable : il s'endormirait quand même).
 
 ## Bon à savoir
 
@@ -52,7 +53,7 @@ ouverte : l'ordinateur ne se met pas en veille tant qu'elle l'est.
 - **Facebook / Instagram** demandent parfois d'être connecté. Dans le fichier
   `Traducteur/.env`, ajoute la ligne `YTDLP_COOKIES_FROM_BROWSER=chrome` (ou
   `safari`, `firefox`, `edge`) avec le navigateur où tu es connecté, puis relance.
-- Limites gratuites de Groq : de quoi traiter plusieurs heures de vidéo par
+- Limites gratuites de Groq : de quoi traiter quelques heures de vidéo par
   jour. Si elles sont atteintes, l'appli passe à un autre modèle, puis
   t'indique quand réessayer.
 - Les vidéos sont effacées au bout de 3 jours. Durée maximale : 1 heure.
@@ -70,4 +71,3 @@ iPhone ──https──▶ tunnel Cloudflare ──▶ ton ordinateur
 - `installer/` : les deux lignes d'installation.
 - `backend/app/launch.py` : serveur + tunnel + QR code.
 - Tests : `pip install pytest && python -m pytest tests -q`.
-- Docker : `docker compose up -d --build` (accès en réseau local seulement).
