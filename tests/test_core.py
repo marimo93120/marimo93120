@@ -173,8 +173,45 @@ def test_export_txt():
     assert "text/plain" in media_type
 
 
-def test_export_original():
-    assert render_export(RESULT, "original")[0] == "original text"
+def test_export_original_is_split_in_passages():
+    assert render_export(RESULT, "original")[0] == "hi\n\nbye"
+
+
+def test_export_original_without_blocks_falls_back_to_transcript():
+    result = {**RESULT, "french": {"blocks": []}}
+    assert render_export(result, "original")[0] == "original text"
+
+
+def test_export_bilingual_pairs_source_and_translation():
+    content, _ = render_export(RESULT, "bilingual")
+    assert "[0:00]\nhi\nBonjour" in content
+    assert "[0:02]\nbye\nAu revoir" in content
+
+
+# --- Choix de la piste de sous-titres ------------------------------------
+
+from backend.app.media import _pick_track  # noqa: E402
+
+FMT = [{"ext": "vtt", "url": "https://sub"}]
+
+
+def test_manual_subtitles_prefer_spoken_arabic_over_french():
+    tracks = {"fr": FMT, "en": FMT, "ar": FMT}
+    assert _pick_track(tracks, ("ar",))[0] == "ar"
+
+
+def test_manual_subtitles_fall_back_to_french_then_english():
+    assert _pick_track({"en": FMT, "fr": FMT}, ("ar",))[0] == "fr"
+
+
+def test_auto_captions_use_original_track_not_machine_translation():
+    tracks = {"fr": FMT, "en": FMT, "ar-orig": FMT, "ar": FMT}
+    assert _pick_track(tracks, ("ar",), automatic=True)[0] == "ar-orig"
+
+
+def test_auto_captions_without_spoken_language_are_skipped():
+    # Uniquement des traductions machine : mieux vaut transcrire l'audio.
+    assert _pick_track({"fr": FMT, "en": FMT}, ("ar",), automatic=True) is None
 
 
 def test_export_srt_uses_translation():

@@ -1,5 +1,5 @@
 /* Service worker : coque hors-ligne. Les appels API passent toujours par le réseau. */
-const CACHE = "traducteur-video-v1";
+const CACHE = "traducteur-video-v2";
 const SHELL = [
   "/",
   "/index.html",

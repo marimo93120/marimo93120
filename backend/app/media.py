@@ -158,29 +158,53 @@ async def probe(url: str, settings: Settings) -> VideoInfo:
 # --------------------------------------------------------------------------
 
 
-def _pick_track(tracks: dict) -> tuple[str, dict] | None:
-    """Choisit une piste de sous-titres : français, puis anglais, puis la 1re."""
+def _pick_track(
+    tracks: dict, preferred: tuple[str, ...] = (), *, automatic: bool = False
+) -> tuple[str, dict] | None:
+    """Choisit la piste de sous-titres à transcrire.
+
+    Priorité à la langue réellement parlée : traduire une traduction fait perdre
+    du sens. Sur YouTube, les sous-titres automatiques existent dans toutes les
+    langues mais une seule est issue de la parole (suffixe « -orig ») ; les
+    autres sont des traductions machine qu'il faut éviter.
+    """
     if not tracks:
         return None
 
     def normalized(code: str) -> str:
         return code.split("-")[0].lower()
 
-    for wanted in ("fr", "en"):
-        for lang, formats in tracks.items():
-            if normalized(lang) == wanted and formats:
+    available = {lang: formats for lang, formats in tracks.items() if formats}
+    if not available:
+        return None
+
+    if automatic:
+        for lang, formats in available.items():
+            if lang.lower().endswith("-orig"):
                 return lang, formats
-    for lang, formats in tracks.items():
-        if formats:
-            return lang, formats
-    return None
+
+    wanted = [code for code in preferred if code]
+    # Pistes manuelles : on accepte ensuite le français ou l'anglais publiés par
+    # l'auteur. Pistes automatiques : uniquement la langue parlée, sinon on
+    # préfère transcrire l'audio.
+    if not automatic:
+        wanted += ["fr", "en"]
+    for code in wanted:
+        for lang, formats in available.items():
+            if normalized(lang) == code:
+                return lang, formats
+    if automatic and wanted:
+        return None
+    return next(iter(available.items()))
 
 
 async def fetch_subtitles(
     info: VideoInfo, settings: Settings, *, automatic: bool
 ) -> Transcript | None:
     tracks = info.automatic_captions if automatic else info.subtitles
-    picked = _pick_track(tracks)
+    spoken = (info.raw.get("language") or "").split("-")[0].lower()
+    preferred = tuple(dict.fromkeys(c for c in (settings.source_lang, spoken) if c))
+    picked = _pick_track(tracks, preferred, automatic=automatic)
     if not picked:
         return None
     lang, formats = picked

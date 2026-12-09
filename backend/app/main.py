@@ -130,7 +130,7 @@ async def delete_job(job_id: str) -> dict:
 @app.get("/api/jobs/{job_id}/export", dependencies=[Depends(require_key)])
 async def export_job(
     job_id: str,
-    format: str = Query(default="txt", pattern="^(txt|md|srt|vtt|timecoded|original)$"),
+    format: str = Query(default="txt", pattern="^(txt|md|srt|vtt|timecoded|original|bilingual)$"),
     download: bool = Query(default=False),
 ) -> PlainTextResponse:
     job = store.get(job_id)
@@ -141,7 +141,7 @@ async def export_job(
     if download:
         title = job.result.get("video", {}).get("title_fr") or "traduction"
         slug = re.sub(r"[^\w\-]+", "-", title, flags=re.UNICODE).strip("-")[:60] or "traduction"
-        extension = {"timecoded": "txt", "original": "txt"}.get(format, format)
+        extension = {"timecoded": "txt", "original": "txt", "bilingual": "txt"}.get(format, format)
         headers["Content-Disposition"] = f'attachment; filename="{slug}.{extension}"'
     return PlainTextResponse(content, media_type=media_type, headers=headers)
 

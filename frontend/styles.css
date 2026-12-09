@@ -341,3 +341,31 @@ dialog::backdrop { background: rgba(0, 0, 0, 0.55); }
 
 .footer { margin-top: 26px; text-align: center; }
 .footer p { margin: 4px 0; }
+
+/* Texte arabe ------------------------------------------------------ */
+.src:lang(ar),
+.src[dir="rtl"] {
+  font-family: "Noto Naskh Arabic", "Geeza Pro", "Segoe UI", "Arabic Typesetting", serif;
+  font-size: 1.15rem;
+  line-height: 1.95;
+}
+
+/* Vue bilingue : un passage = repère temporel, original, traduction --- */
+.pair {
+  padding-block: 12px;
+  border-bottom: 1px solid var(--card-border);
+}
+.pair:last-child { border-bottom: none; }
+.pair .tc { display: block; margin-bottom: 4px; }
+.pair p { margin: 0; }
+.pair .src { color: var(--muted); margin-bottom: 8px; }
+@media (min-width: 760px) {
+  .pair {
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    column-gap: 20px;
+  }
+  .pair .tc { grid-column: 1 / -1; }
+  .pair .src { order: 2; margin-bottom: 0; }
+  .pair .fr { order: 1; }
+}

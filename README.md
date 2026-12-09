@@ -1,8 +1,13 @@
-# Traducteur vidéo → français
+# Traducteur vidéo arabe → français
 
-Tu envoies un lien **YouTube, Facebook ou Instagram**, tu reçois la **traduction
-écrite en français** : texte au propre, version horodatée, transcription
-d'origine et petit résumé.
+Tu envoies un lien **YouTube, Facebook, Instagram, TikTok…** d'une vidéo en
+**arabe**, tu reçois la **transcription arabe** et sa **traduction française** :
+texte au propre, vue bilingue passage par passage, version horodatée et petit
+résumé.
+
+Réglé pour l'arabe littéraire comme dialectal, et pour le contenu religieux :
+formules consacrées, termes techniques translittérés et expliqués, références
+coraniques ajoutées seulement quand elles sont certaines.
 
 Utilisable depuis l'iPhone comme une app (PWA à installer sur l'écran d'accueil)
 ou directement depuis le bouton **Partager** de Safari via un Raccourci iOS.
@@ -25,8 +30,10 @@ lien → yt-dlp ──┬─ sous-titres publiés (rapide, gratuit)
                         texte · horodaté · original · résumé · SRT
 ```
 
-Quand une vidéo a déjà des sous-titres officiels, ils sont utilisés
-directement : c'est instantané et ça ne coûte rien. Sinon la bande son est
+Quand une vidéo a déjà des sous-titres publiés **dans la langue parlée**, ils
+sont utilisés directement : la transcription est instantanée et gratuite. Les
+pistes traduites automatiquement par YouTube sont ignorées, pour ne jamais
+traduire une traduction. Sinon la bande son est
 téléchargée, convertie en Opus mono 16 kHz, découpée en tranches de 10 minutes
 et transcrite. Une vidéo déjà en français n'est pas traduite mais mise au propre
 (ponctuation, paragraphes).
@@ -37,8 +44,8 @@ Il te faut **deux clés d'API** :
 
 | Service | À quoi ça sert | Où | Coût indicatif |
 |---|---|---|---|
-| [Groq](https://console.groq.com) | transcription (Whisper) | `GROQ_API_KEY` | ~0,04 $ / heure d'audio |
-| [Anthropic](https://console.anthropic.com) | traduction (Claude) | `ANTHROPIC_API_KEY` | ~0,05–0,20 $ / heure de vidéo |
+| [Groq](https://console.groq.com) | transcription (Whisper large-v3) | `GROQ_API_KEY` | ~0,11 $ / heure d'audio |
+| [Anthropic](https://console.anthropic.com) | traduction (Claude Opus 5.5) | `ANTHROPIC_API_KEY` | ~0,30–0,80 $ / heure de vidéo |
 
 Compte donc quelques centimes par vidéo, et **zéro** quand les sous-titres
 officiels suffisent.
@@ -95,8 +102,10 @@ Tout se passe dans `.env` (voir `.env.example` pour la liste complète) :
 
 | Variable | Effet |
 |---|---|
+| `SOURCE_LANGUAGE` | `ar` (défaut) : langue parlée imposée à Whisper et sous-titres arabes prioritaires ; vide = détection automatique |
+| `TRANSLATION_EFFORT` | `low`, `medium` (défaut) ou `high` : finesse de la traduction contre vitesse et coût |
 | `TRANSCRIPT_SOURCE` | `auto` (défaut), `subtitles` (gratuit, rapide), `audio` (meilleure qualité) |
-| `TRANSLATION_MODEL` | `claude-sonnet-5` par défaut ; `claude-opus-5` pour une traduction plus soignée |
+| `TRANSLATION_MODEL` | `claude-opus-5-5` par défaut ; `claude-sonnet-5-5` pour diviser le coût par deux |
 | `MAX_DURATION_SECONDS` | longueur maximale acceptée (90 min par défaut) |
 | `MAKE_SUMMARY` | `false` pour supprimer le résumé et aller un peu plus vite |
 | `APP_API_KEY` | protège le serveur |
@@ -137,7 +146,7 @@ est défini.
 | `GET` | `/api/jobs/{id}` | statut, progression et résultat |
 | `GET` | `/api/jobs` | historique |
 | `DELETE` | `/api/jobs/{id}` | supprime (ou annule) une traduction |
-| `GET` | `/api/jobs/{id}/export?format=` | `txt`, `md`, `srt`, `vtt`, `timecoded`, `original` |
+| `GET` | `/api/jobs/{id}/export?format=` | `txt`, `md`, `srt`, `vtt`, `timecoded`, `original` (arabe), `bilingual` |
 
 Exemple :
 
@@ -160,7 +169,7 @@ pip install pytest
 python -m pytest tests/ -q
 ```
 
-31 tests couvrent le parsing des sous-titres (VTT, SRT, json3, déduplication des
+37 tests couvrent le choix de la piste arabe d'origine plutôt que les traductions automatiques de YouTube, le parsing des sous-titres (VTT, SRT, json3, déduplication des
 sous-titres « en rouleau » de YouTube), le découpage en blocs, les exports et
 l'orchestration complète avec API simulées.
 

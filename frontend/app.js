@@ -142,7 +142,7 @@
     }
 
     el.chips.replaceChildren();
-    if (transcript.language) el.chips.appendChild(chip("langue : " + transcript.language));
+    if (transcript.language) el.chips.appendChild(chip("langue : " + languageLabel(transcript.language)));
     if (transcript.source) el.chips.appendChild(chip(SOURCE_LABELS[transcript.source] || transcript.source));
     el.chips.appendChild(chip((french.blocks || []).length + " passages"));
 
@@ -186,10 +186,36 @@
         p.appendChild(document.createTextNode(block.fr));
         el.text.appendChild(p);
       }
+    } else if (view === "bilingual") {
+      for (const block of french.blocks || []) {
+        const pair = document.createElement("div");
+        pair.className = "pair";
+        const tc = document.createElement("span");
+        tc.className = "tc";
+        tc.textContent = block.timecode;
+        const src = document.createElement("p");
+        src.className = "src";
+        src.dir = "auto";
+        src.lang = sourceLang(transcript);
+        src.textContent = block.source;
+        const fr = document.createElement("p");
+        fr.className = "fr";
+        fr.textContent = block.fr;
+        pair.append(tc, src, fr);
+        el.text.appendChild(pair);
+      }
     } else {
-      const p = document.createElement("p");
-      p.textContent = transcript.text || "(indisponible)";
-      el.text.appendChild(p);
+      // Transcription d'origine, découpée en passages pour rester lisible.
+      const blocks = french.blocks || [];
+      const passages = blocks.length ? blocks.map((b) => b.source) : [transcript.text || "(indisponible)"];
+      for (const passage of passages) {
+        const p = document.createElement("p");
+        p.className = "src";
+        p.dir = "auto";
+        p.lang = sourceLang(transcript);
+        p.textContent = passage;
+        el.text.appendChild(p);
+      }
     }
 
     const format = view === "fr" ? "txt" : view;
@@ -199,10 +225,32 @@
     );
   }
 
+  const LANGUAGE_NAMES = { ar: "arabe", fr: "français", en: "anglais", es: "espagnol", tr: "turc", ur: "ourdou", fa: "persan", de: "allemand", it: "italien" };
+
+  function languageLabel(raw) {
+    return LANGUAGE_NAMES[sourceLang({ language: raw })] || raw;
+  }
+
+  /** Code langue de la transcription (Whisper renvoie « arabic », les sous-titres « ar »). */
+  function sourceLang(transcript) {
+    const raw = (transcript.language || "").toLowerCase();
+    if (!raw) return "";
+    const byName = { arabic: "ar", french: "fr", english: "en", spanish: "es", turkish: "tr", urdu: "ur", persian: "fa", german: "de", italian: "it" };
+    return byName[raw] || raw.slice(0, 2);
+  }
+
   function currentText() {
     if (!current || !current.result) return "";
     const french = current.result.french || {};
-    if (view === "original") return current.result.transcript?.text || "";
+    if (view === "original") {
+      const blocks = french.blocks || [];
+      return blocks.length ? blocks.map((b) => b.source).join("\n\n") : current.result.transcript?.text || "";
+    }
+    if (view === "bilingual") {
+      return (french.blocks || [])
+        .map((b) => `[${b.timecode}]\n${b.source}\n${b.fr}`)
+        .join("\n\n");
+    }
     if (view === "timecoded") {
       return (french.blocks || []).map((b) => `[${b.timecode}] ${b.fr}`).join("\n\n");
     }

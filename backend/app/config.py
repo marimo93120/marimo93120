@@ -14,7 +14,8 @@ REPO_ROOT = Path(__file__).resolve().parents[2]
 STT_DEFAULTS = {
     "groq": {
         "base_url": "https://api.groq.com/openai/v1",
-        "model": "whisper-large-v3-turbo",
+        # large-v3 (et non la version turbo) : nettement plus fiable en arabe.
+        "model": "whisper-large-v3",
     },
     "openai": {
         "base_url": "https://api.openai.com/v1",
@@ -47,11 +48,18 @@ class Settings(BaseSettings):
     stt_base_url: str = ""
     groq_api_key: str = ""
     openai_api_key: str = ""
+    # Langue parlée dans les vidéos (code ISO 639-1). « ar » par défaut :
+    # Whisper n'a plus à deviner la langue, et les sous-titres originaux en
+    # arabe passent avant les pistes traduites automatiquement.
+    # Laisse vide pour la détection automatique.
+    source_language: str = "ar"
 
     # --- Traduction (Claude) -------------------------------------------
     anthropic_api_key: str = ""
     anthropic_base_url: str = "https://api.anthropic.com"
-    translation_model: str = "claude-sonnet-5"
+    translation_model: str = "claude-opus-5-5"
+    # low / medium / high : profondeur de réflexion de Claude pendant la traduction.
+    translation_effort: Literal["low", "medium", "high"] = "medium"
     make_summary: bool = True
 
     # --- Extraction média ----------------------------------------------
@@ -80,6 +88,10 @@ class Settings(BaseSettings):
     @property
     def stt_model_name(self) -> str:
         return self.stt_model or STT_DEFAULTS[self.stt_provider]["model"]
+
+    @property
+    def source_lang(self) -> str:
+        return self.source_language.strip().split("-")[0].lower()
 
     @property
     def jobs_dir(self) -> Path:

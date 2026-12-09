@@ -197,6 +197,17 @@ def render_export(result: dict, fmt: str) -> tuple[str, str]:
         return "\n".join(lines), "text/plain; charset=utf-8"
 
     if fmt == "original":
-        return result.get("transcript", {}).get("text", ""), "text/plain; charset=utf-8"
+        blocks = french.get("blocks", [])
+        if blocks:
+            text = "\n\n".join(b["source"] for b in blocks)
+        else:
+            text = result.get("transcript", {}).get("text", "")
+        return text, "text/plain; charset=utf-8"
+
+    if fmt == "bilingual":
+        lines = [title, ""]
+        for block in french.get("blocks", []):
+            lines += [f"[{block['timecode']}]", block["source"], block["fr"], ""]
+        return "\n".join(lines), "text/plain; charset=utf-8"
 
     return french.get("text", ""), "text/plain; charset=utf-8"

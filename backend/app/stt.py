@@ -43,6 +43,8 @@ async def _post_chunk(
         "response_format": "verbose_json",
         "temperature": "0",
     }
+    if settings.source_lang:
+        data["language"] = settings.source_lang
 
     last_error: Exception | None = None
     for attempt in range(4):

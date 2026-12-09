@@ -7,7 +7,7 @@ import re
 from dataclasses import dataclass
 from typing import Awaitable, Callable
 
-import httpx
+import anthropic
 
 from .config import Settings
 from .transcript import Segment, Transcript
@@ -17,19 +17,40 @@ ProgressCb = Callable[[float, str], Awaitable[None]] | None
 BLOCK_CHARS = 1400
 CONTEXT_CHARS = 400
 MAX_PARALLEL = 3
-RETRYABLE_STATUS = {408, 409, 429, 500, 502, 503, 504, 529}
+# Si Claude décline une requête, l'API la rejoue sur un modèle de repli adapté.
+FALLBACK_BETA = "server-side-fallback-2026-07-01"
 
-SYSTEM_TRANSLATE = """Tu es traducteur professionnel vers le français.
-On te donne la transcription d'une vidéo, découpée en blocs successifs.
+SYSTEM_TRANSLATE = """Tu es traducteur professionnel vers le français, spécialiste de l'arabe.
+On te donne la transcription automatique d'une vidéo, découpée en blocs successifs.
+La langue source est le plus souvent l'arabe : littéraire (fusha) ou dialectal
+(maghrébin, égyptien, levantin, golfe…), parfois mêlé de français ou d'anglais.
 
-Règles :
+Règles générales :
 - Traduis en français naturel et fluide, pas en mot-à-mot.
 - Rends le texte lisible : ponctuation, majuscules, paragraphes courts.
-- Corrige les évidentes erreurs de transcription phonétique quand le sens est clair.
-- Garde les noms propres, marques, chiffres et unités tels quels.
-- Conserve le registre de langue de l'orateur (familier reste familier).
+- La transcription est imparfaite (pas de ponctuation, mots mal reconnus) :
+  rétablis le sens quand il est clair d'après le contexte.
+- Garde les noms propres, chiffres et unités. Translittère les noms arabes
+  de façon usuelle en français (Mohammed, Abou Bakr, Aïcha…).
+- Conserve le registre de l'orateur (familier reste familier, solennel reste solennel).
 - Ne résume pas, n'ajoute rien, ne commente pas.
-- Réponds UNIQUEMENT avec la traduction du bloc courant, sans préambule."""
+
+Contenu religieux :
+- Formules : traduis-les avec la tournure française consacrée, la première
+  fois suivie du terme arabe translittéré entre parenthèses si utile
+  (ex. « Au nom d'Allah, le Tout Miséricordieux, le Très Miséricordieux »).
+  Après le nom du Prophète, ﷺ / « sallallahu alayhi wa sallam » devient
+  « (paix et salut sur lui) ».
+- Termes techniques sans équivalent exact (tawhid, sunna, fiqh, taqwa, ihsan…) :
+  garde le terme translittéré, suivi d'une brève glose entre parenthèses
+  à sa première apparition dans le bloc. Texte brut uniquement : ni
+  markdown, ni astérisques, ni italique.
+- Versets du Coran : traduis le sens et ajoute la référence entre crochets
+  [sourate, verset] UNIQUEMENT si tu es certain de l'identifier ; sinon
+  traduis sans référence. N'invente jamais de référence ni de source de hadith.
+
+Si un passage est inaudible ou incompréhensible, écris […] plutôt que d'inventer.
+Réponds UNIQUEMENT avec la traduction du bloc courant, sans préambule."""
 
 SYSTEM_CLEANUP = """Tu es rédacteur professionnel francophone.
 On te donne la transcription brute d'une vidéo déjà en français, découpée en blocs.
@@ -90,58 +111,60 @@ def build_blocks(segments: list[Segment], max_chars: int = BLOCK_CHARS) -> list[
     return blocks
 
 
+def make_client(settings: Settings) -> anthropic.AsyncAnthropic:
+    return anthropic.AsyncAnthropic(
+        api_key=settings.anthropic_api_key,
+        base_url=settings.anthropic_base_url,
+        timeout=settings.http_timeout * 3,
+        max_retries=3,
+    )
+
+
 async def _call_claude(
-    client: httpx.AsyncClient,
+    client: anthropic.AsyncAnthropic,
     settings: Settings,
     *,
     system: str,
     user: str,
     max_tokens: int,
 ) -> str:
-    payload = {
-        "model": settings.translation_model,
-        "max_tokens": max_tokens,
-        "temperature": 0.2,
-        "system": system,
-        "messages": [{"role": "user", "content": user}],
-    }
-    headers = {
-        "x-api-key": settings.anthropic_api_key,
-        "anthropic-version": "2023-06-01",
-        "content-type": "application/json",
-    }
-    url = f"{settings.anthropic_base_url.rstrip('/')}/v1/messages"
+    try:
+        async with client.beta.messages.stream(
+            model=settings.translation_model,
+            max_tokens=max_tokens,
+            thinking={"type": "adaptive"},
+            output_config={"effort": settings.translation_effort},
+            betas=[FALLBACK_BETA],
+            fallbacks="default",
+            system=system,
+            messages=[{"role": "user", "content": user}],
+        ) as stream:
+            message = await stream.get_final_message()
+    except anthropic.AuthenticationError as exc:
+        raise TranslationError("Clé API Anthropic refusée. Vérifie ANTHROPIC_API_KEY.") from exc
+    except anthropic.PermissionDeniedError as exc:
+        raise TranslationError(
+            f"Accès refusé par l'API Anthropic : {exc.message}"
+        ) from exc
+    except anthropic.NotFoundError as exc:
+        raise TranslationError(
+            f"Modèle inconnu « {settings.translation_model} ». Vérifie TRANSLATION_MODEL."
+        ) from exc
+    except anthropic.RateLimitError as exc:
+        raise TranslationError(
+            "Limite d'utilisation de l'API Anthropic atteinte, réessaie dans un moment."
+        ) from exc
+    except anthropic.APIStatusError as exc:
+        raise TranslationError(
+            f"Traduction refusée ({exc.status_code}) : {exc.message}"
+        ) from exc
+    except anthropic.APIConnectionError as exc:
+        raise TranslationError(f"Le service de traduction ne répond pas ({exc}).") from exc
 
-    last_error: Exception | None = None
-    for attempt in range(4):
-        try:
-            response = await client.post(url, headers=headers, json=payload)
-            if response.status_code in RETRYABLE_STATUS:
-                raise httpx.HTTPStatusError(
-                    f"HTTP {response.status_code}", request=response.request, response=response
-                )
-            if response.status_code in (401, 403):
-                raise TranslationError(
-                    "Clé API Anthropic refusée. Vérifie ANTHROPIC_API_KEY."
-                )
-            if response.status_code >= 400:
-                raise TranslationError(
-                    f"Traduction refusée ({response.status_code}) : {response.text[:300]}"
-                )
-            data = response.json()
-            parts = [
-                block.get("text", "")
-                for block in data.get("content", [])
-                if block.get("type") == "text"
-            ]
-            return "".join(parts).strip()
-        except (httpx.HTTPError, httpx.HTTPStatusError) as exc:
-            last_error = exc
-            if attempt == 3:
-                break
-            await asyncio.sleep(2**attempt)
-
-    raise TranslationError(f"Le service de traduction ne répond pas ({last_error}).")
+    if message.stop_reason == "refusal":
+        raise TranslationError("Claude a refusé de traduire ce passage.")
+    parts = [block.text for block in message.content if block.type == "text"]
+    return "".join(parts).strip()
 
 
 def _user_prompt(block: Block, previous: Block | None, index: int, total: int) -> str:
@@ -174,7 +197,7 @@ async def translate_transcript(
     lock = asyncio.Lock()
     semaphore = asyncio.Semaphore(MAX_PARALLEL)
 
-    async with httpx.AsyncClient(timeout=httpx.Timeout(settings.http_timeout, read=300.0)) as client:
+    async with make_client(settings) as client:
 
         async def run(index: int, block: Block) -> None:
             nonlocal done
@@ -185,7 +208,9 @@ async def translate_transcript(
                     settings,
                     system=system,
                     user=_user_prompt(block, previous, index, len(blocks)),
-                    max_tokens=min(8000, 400 + len(block.source) * 2),
+                    # Marge pour la réflexion adaptative + le texte (l'arabe est
+                    # plus compact que sa traduction française).
+                    max_tokens=16000,
                 )
             block.translated = text or block.source
             async with lock:
@@ -205,7 +230,7 @@ async def translate_title(title: str, settings: Settings) -> str:
     if not title.strip() or not settings.anthropic_api_key:
         return title
     try:
-        async with httpx.AsyncClient(timeout=httpx.Timeout(60.0)) as client:
+        async with make_client(settings) as client:
             result = await _call_claude(
                 client,
                 settings,
@@ -215,7 +240,7 @@ async def translate_title(title: str, settings: Settings) -> str:
                     "S'il est déjà en français, renvoie-le tel quel."
                 ),
                 user=title,
-                max_tokens=200,
+                max_tokens=4000,
             )
         return result.strip() or title
     except TranslationError:
@@ -227,13 +252,13 @@ async def summarize(french_text: str, settings: Settings) -> str:
         return ""
     excerpt = french_text[:60000]
     try:
-        async with httpx.AsyncClient(timeout=httpx.Timeout(120.0)) as client:
+        async with make_client(settings) as client:
             return await _call_claude(
                 client,
                 settings,
                 system=SYSTEM_SUMMARY,
                 user=excerpt,
-                max_tokens=1200,
+                max_tokens=8000,
             )
     except TranslationError:
         return ""
